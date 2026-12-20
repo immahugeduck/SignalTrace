@@ -29,10 +29,6 @@ export async function ensureAndroidSignalPermissions(): Promise<boolean> {
     return false;
   }
 
-  // Only dangerous (runtime) permissions belong here. ACCESS_NETWORK_STATE and
-  // INTERNET are normal permissions declared in the manifest, and
-  // PACKAGE_USAGE_STATS is a special-access permission granted from system
-  // Settings (see requestUsageAccess in trafficMonitor).
   return ensure([
     PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION,
     PERMISSIONS.ANDROID.ACCESS_COARSE_LOCATION,
@@ -41,12 +37,23 @@ export async function ensureAndroidSignalPermissions(): Promise<boolean> {
 }
 
 /**
- * Requests the permissions needed for Bluetooth LE scanning. On Android 12+
- * these are the BLUETOOTH_SCAN/CONNECT runtime permissions; on older releases
- * BLE scanning is gated by location, so we fall back to fine location. The
- * permission constants report UNAVAILABLE on OS versions that lack them, which
- * {@link ensure} treats as already satisfied.
+ * Requests permissions required for WifiManager.startScan() / getScanResults().
+ * Android requires ACCESS_FINE_LOCATION on all supported versions, and on
+ * Android 13+ (API 33) NEARBY_WIFI_DEVICES is also requested when present.
  */
+export async function ensureWifiPermissions(): Promise<boolean> {
+  if (Platform.OS !== 'android') {
+    return false;
+  }
+
+  const apiLevel = typeof Platform.Version === 'number' ? Platform.Version : 0;
+  const perms: Permission[] = [PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION];
+  if (apiLevel >= 33 && PERMISSIONS.ANDROID.NEARBY_WIFI_DEVICES) {
+    perms.push(PERMISSIONS.ANDROID.NEARBY_WIFI_DEVICES);
+  }
+  return ensure(perms);
+}
+
 export async function ensureBluetoothPermissions(): Promise<boolean> {
   if (Platform.OS !== 'android') {
     return false;

@@ -21,12 +21,18 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
 
       const enriched = await Promise.all(
         currentReadings.map(async (reading) => {
-          const tower = await resolveTower(reading);
+          const lookup = await resolveTower(reading);
           const history = get().snapshots.map((item) => item.reading);
-          const ghostAssessment = assessGhostTower(reading, history, tower);
+          const ghostAssessment = assessGhostTower(
+            reading,
+            history,
+            lookup.tower,
+            lookup.status,
+          );
           return {
             reading,
-            tower,
+            tower: lookup.tower,
+            towerLookupStatus: lookup.status,
             ghostAssessment,
           };
         }),

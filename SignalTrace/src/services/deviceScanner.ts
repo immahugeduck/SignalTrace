@@ -15,6 +15,21 @@ function parseRadioType(value?: string): RadioType {
   }
 }
 
+function parseCellularGeneration(gen?: string | null): RadioType {
+  switch (gen?.toLowerCase()) {
+    case '2g':
+      return 'GSM';
+    case '3g':
+      return 'WCDMA';
+    case '4g':
+      return 'LTE';
+    case '5g':
+      return 'NR';
+    default:
+      return 'UNKNOWN';
+  }
+}
+
 function mapNativeReading(item: NativeCellReading): CellReading {
   return {
     timestamp: Date.now(),
@@ -36,8 +51,6 @@ function mapNativeReading(item: NativeCellReading): CellReading {
 
 async function readFromNativeModule(): Promise<CellReading[]> {
   if (!cellScannerModule) {
-    // Native module not present (e.g. running under Metro without the Android
-    // build, or in tests). Callers fall back to NetInfo-derived context.
     return [];
   }
 
@@ -55,13 +68,19 @@ export async function scanCellReadings(): Promise<CellReading[]> {
     return readings;
   }
 
-  // Fallback path provides minimal live context until the native cellular
-  // module is available. It cannot report tower IDs or power, so ghost
-  // detection is effectively disabled for these readings.
+  // Fallback path provides minimal live context when the native cellular
+  // module returned no cells. Report the real OS cellularGeneration if
+  // available, otherwise UNKNOWN — never guess a radio type.
   const networkState = await NetInfo.fetch();
+  const details = networkState.details as { cellularGeneration?: string | null } | null;
+  const radioType =
+    networkState.type === 'cellular'
+      ? parseCellularGeneration(details?.cellularGeneration)
+      : 'UNKNOWN';
+
   const fallback: CellReading = {
     timestamp: Date.now(),
-    radioType: networkState.type === 'cellular' ? 'LTE' : 'UNKNOWN',
+    radioType,
   };
 
   return [fallback];

@@ -1,0 +1,78 @@
+name: Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - feat/combine-network-vision-android
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install JS dependencies
+        working-directory: SignalTrace
+        run: npm ci
+
+      - name: TypeScript typecheck
+        working-directory: SignalTrace
+        run: npx tsc --noEmit
+
+      - name: Write build-time .env from GitHub Actions secrets
+        working-directory: SignalTrace
+        env:
+          OPENCELLID_API_KEY: ${{ secrets.OPENCELLID_API_KEY }}
+          WIGLE_API_TOKEN: ${{ secrets.WIGLE_API_TOKEN }}
+        run: |
+          {
+            printf 'OPENCELLID_API_KEY=%s\n' "${OPENCELLID_API_KEY:-}"
+            printf 'WIGLE_API_TOKEN=%s\n' "${WIGLE_API_TOKEN:-}"
+            printf 'SIGNALTRACE_API_BASE_URL=\n'
+          } > .env
+
+      - name: Build debug APK
+        working-directory: SignalTrace/android
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug -PMAPS_API_KEY="${MAPS_API_KEY:-}" --no-daemon --stacktrace
+
+      - name: Stage APK
+        run: cp SignalTrace/android/app/build/outputs/apk/debug/app-debug.apk signaltrace-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signaltrace-debug
+          path: signaltrace-debug.apk
+
+      - name: Publish to signaltrace-latest pre-release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete signaltrace-latest --yes --cleanup-tag || true
+          gh release create signaltrace-latest signaltrace-debug.apk \
+            --prerelease \
+            --title "SignalTrace Android (debug, latest)" \
+            --notes "Automated debug APK build from commit ${{ github.sha }} on ${{ github.ref_name }}."
