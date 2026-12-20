@@ -96,7 +96,7 @@ class DeviceInfoModule(reactContext: ReactApplicationContext) :
                 )
             }
             val key = appInfo.metaData?.getString("com.google.android.geo.API_KEY")?.trim().orEmpty()
-            promise.resolve(key.isNotEmpty() && !key.startsWith("${"))
+            promise.resolve(key.isNotEmpty() && !key.startsWith("$" + "{"))
         } catch (_: Exception) {
             promise.resolve(false)
         }
