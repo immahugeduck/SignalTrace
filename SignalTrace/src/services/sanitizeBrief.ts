@@ -1,8 +1,31 @@
-import { BleDevice, CellReading, TrafficAnomaly, WifiAccessPoint } from '@/types';
+import {
+  BleDevice,
+  CellReading,
+  NetworkFinding,
+  NetworkInfo,
+  PingResult,
+  SpeedRun,
+  TrafficAnomaly,
+  WifiAccessPoint,
+  BaselineStats,
+  DetectionEvent,
+} from '@/types';
+import { summarizeSpeedRuns } from '@/services/speedHistory';
 
 export interface SanitizedBriefPayload {
-  generatedAt: number;
-  cells: { count: number; radios: string[]; ghostFlagCount: number; strongestRsrp?: number };
+  schemaVersion: 3;
+  detections: {
+    baselineKnownTowers: number;
+    baselineReadings: number;
+    totalEvents: number;
+    countsByKind: Record<string, number>;
+  };
+  cells: {
+    count: number;
+    radios: string[];
+    ghostFlagCount: number;
+    strongestRsrp?: number;
+  };
   wifi: {
     apCount: number;
     bands: string[];
@@ -10,8 +33,28 @@ export interface SanitizedBriefPayload {
     hiddenCount: number;
     duplicateSsidGroups: number;
   };
-  bluetooth: { deviceCount: number; namedCount: number };
-  traffic: { anomalyCount: number; severities: string[] };
+  bluetooth: {
+    deviceCount: number;
+    namedCount: number;
+  };
+  traffic: {
+    anomalyCount: number;
+    severities: string[];
+  };
+  network: {
+    connectionType: string;
+    isConnected: boolean | null;
+    isVpn: boolean;
+    latencyMs?: number;
+    jitterMs?: number;
+    findingRiskCount: number;
+    findingCautionCount: number;
+    speedRunCount: number;
+    latestDownloadMbps?: number;
+    latestUploadMbps?: number;
+    avgDownloadMbps?: number;
+    avgUploadMbps?: number;
+  };
 }
 
 export function sanitizeBriefInput(input: {
@@ -20,19 +63,38 @@ export function sanitizeBriefInput(input: {
   wifi: WifiAccessPoint[];
   ble: BleDevice[];
   anomalies: TrafficAnomaly[];
+  network: NetworkInfo;
+  ping: PingResult | null;
+  findings: NetworkFinding[];
+  speedRuns: SpeedRun[];
+  detectionEvents: DetectionEvent[];
+  baseline: BaselineStats;
 }): SanitizedBriefPayload {
   const securityCounts: Record<string, number> = {};
-  for (const ap of input.wifi) {
-    securityCounts[ap.security] = (securityCounts[ap.security] ?? 0) + 1;
-  }
   const ssidCounts = new Map<string, number>();
   for (const ap of input.wifi) {
-    if (ap.ssid === '(hidden)') continue;
-    ssidCounts.set(ap.ssid, (ssidCounts.get(ap.ssid) ?? 0) + 1);
+    securityCounts[ap.security] = (securityCounts[ap.security] ?? 0) + 1;
+    if (ap.ssid !== '(hidden)') {
+      ssidCounts.set(ap.ssid, (ssidCounts.get(ap.ssid) ?? 0) + 1);
+    }
   }
-  const rsrps = input.cells.map((c) => c.rsrp).filter((n): n is number => typeof n === 'number');
+  const rsrps = input.cells
+    .map((c) => c.rsrp)
+    .filter((n): n is number => typeof n === 'number');
+
+  const speedSummary = summarizeSpeedRuns(input.speedRuns);
+
   return {
-    generatedAt: Date.now(),
+    schemaVersion: 3,
+    detections: {
+      baselineKnownTowers: input.baseline.knownTowers,
+      baselineReadings: input.baseline.totalReadings,
+      totalEvents: input.detectionEvents.length,
+      countsByKind: input.detectionEvents.reduce<Record<string, number>>((acc, e) => {
+        acc[e.kind] = (acc[e.kind] ?? 0) + 1;
+        return acc;
+      }, {}),
+    },
     cells: {
       count: input.cells.length,
       radios: [...new Set(input.cells.map((c) => c.radioType))],
@@ -54,10 +116,40 @@ export function sanitizeBriefInput(input: {
       anomalyCount: input.anomalies.length,
       severities: [...new Set(input.anomalies.map((a) => a.severity))],
     },
+    network: {
+      connectionType: input.network.type,
+      isConnected: input.network.isConnected,
+      isVpn: input.network.isVpn,
+      latencyMs: input.ping?.latencyMs,
+      jitterMs: input.ping?.jitterMs,
+      findingRiskCount: input.findings.filter((f) => f.level === 'risk').length,
+      findingCautionCount: input.findings.filter((f) => f.level === 'caution').length,
+      speedRunCount: input.speedRuns.length,
+      latestDownloadMbps: speedSummary ? Number(speedSummary.latest.downloadMbps.toFixed(1)) : undefined,
+      latestUploadMbps: speedSummary ? Number(speedSummary.latest.uploadMbps.toFixed(1)) : undefined,
+      avgDownloadMbps: speedSummary?.avgDownload,
+      avgUploadMbps: speedSummary?.avgUpload,
+    },
   };
 }
 
 export function localBrief(payload: SanitizedBriefPayload): string {
+  const netLines: string[] = [
+    `Network: ${payload.network.connectionType} (${payload.network.isConnected ? 'online' : 'offline'}), VPN ${payload.network.isVpn ? 'active' : 'off'}.`,
+  ];
+  if (payload.network.latencyMs != null) {
+    netLines.push(
+      `Latency: ${payload.network.latencyMs} ms (jitter ${payload.network.jitterMs ?? 0} ms).`,
+    );
+  }
+  if (payload.network.speedRunCount > 0) {
+    netLines.push(
+      `Speed (${payload.network.speedRunCount} saved run(s)): latest ${payload.network.latestDownloadMbps} Mbps down / ${payload.network.latestUploadMbps} Mbps up (avg ${payload.network.avgDownloadMbps} / ${payload.network.avgUploadMbps} Mbps).`,
+    );
+  } else {
+    netLines.push('Speed: no saved speed tests yet (run one in the Network tab).');
+  }
+
   return [
     'On-device brief (no raw identifiers left this phone).',
     `Cells: ${payload.cells.count} visible, radios ${payload.cells.radios.join(', ') || 'none'}.`,
@@ -73,6 +165,13 @@ export function localBrief(payload: SanitizedBriefPayload): string {
       : 'No duplicate SSID groups in this sweep.',
     `Bluetooth: ${payload.bluetooth.deviceCount} advertisements (${payload.bluetooth.namedCount} named).`,
     `Traffic anomalies: ${payload.traffic.anomalyCount}.`,
+    ...netLines,
+    `Local baseline: ${payload.detections.baselineKnownTowers} known tower(s) from ${payload.detections.baselineReadings} reading(s).`,
+    payload.detections.totalEvents
+      ? `Detection log: ${payload.detections.totalEvents} event(s) — ${Object.entries(payload.detections.countsByKind)
+          .map(([kind, n]) => `${kind.replace(/_/g, ' ')}: ${n}`)
+          .join(', ')}. These are leads, not proof.`
+      : 'Detection log: no new-tower, downgrade, handoff-latency, LAC/TAC, or signal-drop events.',
     'Next checks: Location On before Wi-Fi/cell scans; ignore one-off RSSI jumps; do not treat BLE names as identity.',
   ].join('\n');
 }

@@ -11,14 +11,18 @@ import {
 import { BluetoothScreen } from '@/components/BluetoothScreen';
 import { BriefScreen } from '@/components/BriefScreen';
 import { CellularScreen } from '@/components/CellularScreen';
+import { DeviceScreen } from '@/components/DeviceScreen';
+import { NetworkSpeedScreen } from '@/components/NetworkSpeedScreen';
 import { WifiScreen } from '@/components/WifiScreen';
 
-type Tab = 'cellular' | 'wifi' | 'bluetooth' | 'brief';
+type Tab = 'cellular' | 'wifi' | 'bluetooth' | 'network' | 'device' | 'brief';
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'cellular', label: 'Cellular' },
   { key: 'wifi', label: 'Wi-Fi' },
-  { key: 'bluetooth', label: 'Bluetooth' },
+  { key: 'bluetooth', label: 'BLE' },
+  { key: 'network', label: 'Network' },
+  { key: 'device', label: 'Device' },
   { key: 'brief', label: 'Brief' },
 ];
 
@@ -31,10 +35,14 @@ export default function App(): React.JSX.Element {
       <ScrollView contentContainerStyle={styles.container}>
         <Text style={styles.heading}>SignalTrace</Text>
         <Text style={styles.subtitle}>
-          Android cellular, Wi-Fi, traffic, and Bluetooth analyzer
+          Android RF, Wi-Fi, BLE, traffic, speed, and device analyzer
         </Text>
 
-        <View style={styles.tabs}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabs}
+        >
           {TABS.map((item) => {
             const active = tab === item.key;
             return (
@@ -49,12 +57,16 @@ export default function App(): React.JSX.Element {
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
 
-        {tab === 'cellular' ? <CellularScreen /> : null}
-        {tab === 'wifi' ? <WifiScreen /> : null}
-        {tab === 'bluetooth' ? <BluetoothScreen /> : null}
-        {tab === 'brief' ? <BriefScreen /> : null}
+        <View style={styles.body}>
+          {tab === 'cellular' ? <CellularScreen /> : null}
+          {tab === 'wifi' ? <WifiScreen /> : null}
+          {tab === 'bluetooth' ? <BluetoothScreen /> : null}
+          {tab === 'network' ? <NetworkSpeedScreen /> : null}
+          {tab === 'device' ? <DeviceScreen /> : null}
+          {tab === 'brief' ? <BriefScreen /> : null}
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -72,9 +84,10 @@ const styles = StyleSheet.create({
     padding: 4,
     gap: 4,
   },
-  tab: { flex: 1, paddingVertical: 10, borderRadius: 9, alignItems: 'center' },
+  tab: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 9, alignItems: 'center' },
   tabActive: { backgroundColor: '#2563eb' },
   tabInactive: { backgroundColor: 'transparent' },
-  tabLabel: { color: '#94a3b8', fontWeight: '700', fontSize: 11 },
+  tabLabel: { color: '#94a3b8', fontWeight: '700', fontSize: 12 },
   tabLabelActive: { color: '#f8fafc' },
+  body: { flex: 1 },
 });

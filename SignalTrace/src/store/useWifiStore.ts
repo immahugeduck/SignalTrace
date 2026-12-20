@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { wifiScannerModule } from '@/native/SignalTraceNative';
+import { ensureWifiPermissions } from '@/services/permissions';
 import { WifiAccessPoint } from '@/types';
 
 function tail(bssid: string): string {
@@ -23,6 +24,16 @@ export const useWifiStore = create<WifiState>((set) => ({
       set({ error: 'Wi-Fi scanner native module is not in this build.' });
       return;
     }
+
+    const granted = await ensureWifiPermissions();
+    if (!granted) {
+      set({
+        error:
+          'Location (and Nearby Wi-Fi Devices on Android 13+) permission is required to scan nearby Wi-Fi networks.',
+      });
+      return;
+    }
+
     set({ scanning: true, error: undefined });
     try {
       const raw = await wifiScannerModule.scanWifi();

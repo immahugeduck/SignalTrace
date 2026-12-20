@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { appConfig } from '@/config';
 import { localBrief, sanitizeBriefInput } from '@/services/sanitizeBrief';
 import { useBleStore } from '@/store/useBleStore';
+import { useNetworkStore } from '@/store/useNetworkStore';
 import { useSignalStore } from '@/store/useSignalStore';
 import { useTrafficStore } from '@/store/useTrafficStore';
 import { useWifiStore } from '@/store/useWifiStore';
@@ -15,12 +16,19 @@ export function BriefScreen(): React.JSX.Element {
   const run = async () => {
     setBusy(true);
     const snapshots = useSignalStore.getState().snapshots;
+    const netState = useNetworkStore.getState();
     const payload = sanitizeBriefInput({
       cells: snapshots.map((s) => s.reading),
       ghostFlagCount: snapshots.filter((s) => s.ghostAssessment.isLikelyGhost).length,
       wifi: useWifiStore.getState().accessPoints,
       ble: useBleStore.getState().devices,
       anomalies: useTrafficStore.getState().anomalies,
+      network: netState.network,
+      ping: netState.ping,
+      findings: netState.findings,
+      speedRuns: netState.speedRuns,
+      detectionEvents: useSignalStore.getState().events,
+      baseline: useSignalStore.getState().baseline,
     });
     const fallback = localBrief(payload);
     const base = appConfig.signalTraceApiBaseUrl.replace(/\/$/, '');
@@ -50,8 +58,9 @@ export function BriefScreen(): React.JSX.Element {
   return (
     <View style={styles.wrap}>
       <Text style={styles.lede}>
-        Privacy-minimized brief. Only counts, radio types, security classes, and
-        heuristic flags are used. No BSSID, MAC, cell ID, IP, or device name leaves the phone.
+        Combined privacy-minimized brief across Cellular, Wi-Fi, Bluetooth, Traffic, and
+        Network/Speed. Only counts, radio types, security classes, speeds, and heuristic
+        flags are used. No BSSID, MAC, cell ID, IP, or device name leaves the phone.
       </Text>
       <Pressable style={styles.btn} onPress={() => void run()} disabled={busy}>
         <Text style={styles.btnLabel}>{busy ? 'Building...' : 'Generate brief'}</Text>

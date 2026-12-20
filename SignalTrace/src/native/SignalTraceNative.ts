@@ -1,5 +1,5 @@
 import { NativeEventEmitter, NativeModules } from 'react-native';
-import { AppTrafficSample, TrafficSample, WifiSecurity } from '@/types';
+import { AppTrafficSample, DeviceInfo, TrafficSample, WifiSecurity } from '@/types';
 
 export interface NativeCellReading {
   radioType?: string;
@@ -72,12 +72,28 @@ export interface WifiScannerModule {
   scanWifi(): Promise<NativeWifiAp[]>;
 }
 
+export interface DeviceInfoModule {
+  getDeviceInfo(): Promise<DeviceInfo>;
+  isMapsApiKeyConfigured(): Promise<boolean>;
+  getStorageItem(key: string): Promise<string | null>;
+  setStorageItem(key: string, value: string): Promise<boolean>;
+  removeStorageItem(key: string): Promise<boolean>;
+  openMobileNetworkSettings(): Promise<string>;
+  getLastKnownLocation(): Promise<{
+    latitude: number;
+    longitude: number;
+    accuracyMeters: number;
+    timestamp: number;
+  } | null>;
+}
+
 interface NativeModuleRegistry {
   SignalTraceCellScanner?: CellScannerModule;
   SignalTraceTraffic?: TrafficModule;
   SignalTraceBleScanner?: BleScannerModule;
   SignalTraceOrientation?: OrientationModule;
   SignalTraceWifiScanner?: WifiScannerModule;
+  SignalTraceDeviceInfo?: DeviceInfoModule;
 }
 
 const modules = NativeModules as NativeModuleRegistry;
@@ -94,6 +110,9 @@ export const orientationModule: OrientationModule | undefined =
 
 export const wifiScannerModule: WifiScannerModule | undefined =
   modules.SignalTraceWifiScanner;
+
+export const deviceInfoModule: DeviceInfoModule | undefined =
+  modules.SignalTraceDeviceInfo;
 
 export const BLE_DEVICE_EVENT = 'SignalTraceBleDevice';
 export const BLE_SCAN_FAILED_EVENT = 'SignalTraceBleScanFailed';

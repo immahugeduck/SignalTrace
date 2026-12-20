@@ -18,7 +18,6 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
 
 /**
@@ -49,11 +48,11 @@ class CellScannerModule(reactContext: ReactApplicationContext) :
         try {
             val result = Arguments.createArray()
             val cellInfoList: List<CellInfo> = telephonyManager.allCellInfo ?: emptyList()
-            val registeredCount = cellInfoList.count { it.isRegistered }
+            val neighborCount = cellInfoList.count { !it.isRegistered }
 
             for (info in cellInfoList) {
                 val map = mapCellInfo(info) ?: continue
-                map.putInt("neighboringCellCount", (registeredCount - 1).coerceAtLeast(0))
+                map.putInt("neighboringCellCount", neighborCount)
                 result.pushMap(map)
             }
             promise.resolve(result)
@@ -125,7 +124,6 @@ class CellScannerModule(reactContext: ReactApplicationContext) :
                         putIfValid(map, "tac", id.tac)
                         putIfValid(map, "pci", id.pci)
                         putIfValid(map, "arfcn", id.nrarfcn)
-                        // NCI (NR cell identity) is a long; downcast for JS number range.
                         if (id.nci != CellInfo.UNAVAILABLE_LONG) {
                             map.putDouble("cid", id.nci.toDouble())
                         }

@@ -1,4 +1,4 @@
-import { CellReading, GhostAssessment, TowerRecord } from '@/types';
+import { CellReading, GhostAssessment, TowerLookupStatus, TowerRecord } from '@/types';
 import { normalizeScore } from '@/utils/math';
 
 const SIGNAL_SPIKE_THRESHOLD_DB = 25;
@@ -9,11 +9,15 @@ export function assessGhostTower(
   reading: CellReading,
   recentReadings: CellReading[],
   tower?: TowerRecord,
+  towerLookupStatus: TowerLookupStatus = tower ? 'resolved' : 'not_configured',
 ): GhostAssessment {
   let score = 0;
   const reasons: string[] = [];
 
-  if (!tower) {
+  // Only penalize missing-from-dataset when a real OpenCellID or WiGLE lookup
+  // actually ran and confirmed no match — never when API keys are unconfigured
+  // or when the network/API request failed.
+  if (!tower && towerLookupStatus === 'not_found') {
     score += 35;
     reasons.push('Tower ID not found in trusted tower datasets.');
   }
@@ -45,13 +49,11 @@ export function assessGhostTower(
     reasons.push('Rapid cell-ID churn suggests possible rogue base station behavior.');
   }
 
-  if ((reading.neighboringCellCount ?? 0) <= 1 && (reading.rsrp ?? -140) > -80) {
+  if ((reading.neighboringCellCount ?? 0) === 0 && (reading.rsrp ?? -140) > -80) {
     score += 20;
-    reasons.push('Strong serving signal with no normal neighboring cells detected.');
+    reasons.push('Strong serving signal with no neighboring cells detected.');
   }
 
-  // An IMSI catcher frequently keeps the same PCI/CID pair while the operator
-  // identity (MCC/MNC) or LAC/TAC flips versus what we have seen historically.
   const historicalForCid = recentReadings.filter(
     (item) => item.cid != null && item.cid === reading.cid,
   );
@@ -63,7 +65,6 @@ export function assessGhostTower(
     reasons.push('Same cell ID observed under a different operator (MNC) — spoofing indicator.');
   }
 
-  // Downgrade attacks force a modern handset onto 2G/GSM to strip encryption.
   if (reading.radioType === 'GSM') {
     const hasSeenModern = recentReadings.some(
       (item) => item.radioType === 'LTE' || item.radioType === 'NR' || item.radioType === 'WCDMA',

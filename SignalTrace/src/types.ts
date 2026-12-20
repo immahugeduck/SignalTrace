@@ -1,8 +1,11 @@
 export type RadioType = 'GSM' | 'CDMA' | 'WCDMA' | 'LTE' | 'NR' | 'UNKNOWN';
 
+export type TowerLookupStatus = 'resolved' | 'not_found' | 'not_configured' | 'error';
+
 export interface CellReading {
   timestamp: number;
   radioType: RadioType;
+  registered?: boolean;
   mcc?: number;
   mnc?: number;
   lac?: number;
@@ -33,6 +36,12 @@ export interface TowerRecord {
   confidence: number;
 }
 
+export interface TowerLookupResult {
+  status: TowerLookupStatus;
+  tower?: TowerRecord;
+  error?: string;
+}
+
 export interface GhostAssessment {
   score: number;
   isLikelyGhost: boolean;
@@ -42,6 +51,7 @@ export interface GhostAssessment {
 export interface ScanSnapshot {
   reading: CellReading;
   tower?: TowerRecord;
+  towerLookupStatus: TowerLookupStatus;
   ghostAssessment: GhostAssessment;
 }
 
@@ -134,4 +144,169 @@ export interface WifiAccessPoint {
   frequency: number;
   band: string;
   security: WifiSecurity;
+}
+
+export interface NetworkInfo {
+  isConnected: boolean | null;
+  isInternetReachable: boolean | null;
+  type: string;
+  ipAddress: string | null;
+  ssid: string | null;
+  isVpn: boolean;
+  isExpensive: boolean | null;
+  isAirplaneMode: boolean | null;
+}
+
+export interface PublicIpInfo {
+  ip: string;
+  type: string;
+  city: string;
+  region: string;
+  country: string;
+  countryCode: string;
+  isp: string;
+  org: string;
+  asn: string;
+  timezone: string;
+}
+
+export interface DnsRecord {
+  type: 'A' | 'AAAA';
+  data: string;
+  ttl: number;
+}
+
+export interface DnsResult {
+  host: string;
+  records: DnsRecord[];
+  ms: number;
+  resolved: boolean;
+}
+
+export interface ProbeResult {
+  host: string;
+  reachable: boolean;
+  ms: number | null;
+  status?: number;
+  error?: string;
+}
+
+export interface PingResult {
+  latencyMs: number;
+  jitterMs: number;
+}
+
+export type SpeedPhase = 'idle' | 'latency' | 'download' | 'upload' | 'done' | 'error';
+
+export interface SpeedProgress {
+  phase: SpeedPhase;
+  latencyMs: number | null;
+  jitterMs: number | null;
+  downloadMbps: number | null;
+  uploadMbps: number | null;
+  fraction: number;
+  error?: string;
+}
+
+export interface SpeedRun {
+  id: string;
+  timestamp: number;
+  downloadMbps: number;
+  uploadMbps: number;
+  pingMs: number;
+  jitterMs: number;
+  connectionType: string;
+  isp: string | null;
+  countryCode: string | null;
+  isVpn: boolean | null;
+}
+
+export type StatusLevel = 'secure' | 'caution' | 'risk' | 'unknown';
+
+export interface NetworkFinding {
+  id: string;
+  title: string;
+  detail: string;
+  level: StatusLevel;
+}
+
+export interface DeviceInfo {
+  manufacturer: string;
+  brand: string;
+  model: string;
+  device: string;
+  osName: string;
+  osVersion: string;
+  apiLevel: number;
+  securityPatch: string;
+  isPhysicalDevice: boolean;
+  isAirplaneMode: boolean;
+  totalStorageBytes: number;
+  freeStorageBytes: number;
+  usedStorageBytes: number;
+  totalRamBytes?: number;
+  availRamBytes?: number;
+}
+
+export type DetectionEventKind =
+  | 'new_tower'
+  | 'downgrade'
+  | 'handoff_latency'
+  | 'lac_mismatch'
+  | 'signal_drop'
+  | 'service_loss';
+
+export type DetectionSeverity = 'info' | 'warning' | 'critical';
+
+export interface DetectionEvent {
+  id: string;
+  timestamp: number;
+  kind: DetectionEventKind;
+  severity: DetectionSeverity;
+  title: string;
+  detail: string;
+}
+
+export interface BaselineTowerEntry {
+  key: string;
+  mcc: number;
+  mnc: number;
+  area: string;
+  lac?: number;
+  cid: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  seenCount: number;
+}
+
+export interface BaselineGroup {
+  area: string;
+  mcc: number;
+  mnc: number;
+  seenCount: number;
+  lacs: Record<string, number>;
+}
+
+export interface TowerBaseline {
+  version: 1;
+  towers: Record<string, BaselineTowerEntry>;
+  groups: Record<string, BaselineGroup>;
+  totalReadings: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BaselineStats {
+  knownTowers: number;
+  groups: number;
+  totalReadings: number;
+  updatedAt?: number;
+}
+
+export interface BaselineAssessment {
+  area: string;
+  baselineReady: boolean;
+  newTower: boolean;
+  lacMismatch: boolean;
+  reasons: string[];
 }

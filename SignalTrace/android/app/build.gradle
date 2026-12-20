@@ -1,10 +1,34 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
-// Injects .env values (OPENCELLID_API_KEY, WIGLE_API_TOKEN, …) as BuildConfig +
-// resource fields so react-native-config can read them at runtime. Autolinking
-// links the module but does NOT apply this script — it must be manual.
-apply from: project(':react-native-config').projectDir.getPath() + "/dotenv.gradle"
+
+// Reads optional SignalTrace/.env values (OPENCELLID_API_KEY, WIGLE_API_TOKEN,
+// SIGNALTRACE_API_BASE_URL) directly into BuildConfig so build-time secrets
+// reach the app without relying on react-native-config autolinking.
+def loadDotEnv() {
+    def envMap = [:]
+    def envFile = file("../../.env")
+    if (envFile.exists()) {
+        envFile.eachLine("UTF-8") { rawLine ->
+            def line = rawLine.trim()
+            if (line && !line.startsWith("#") && line.contains("=")) {
+                def idx = line.indexOf("=")
+                def k = line.substring(0, idx).trim()
+                def v = line.substring(idx + 1).trim()
+                if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+                    v = v.substring(1, v.length() - 1)
+                }
+                envMap[k] = v
+            }
+        }
+    }
+    return envMap
+}
+
+def dotEnv = loadDotEnv()
+def escapeForJava = { String s ->
+    (s ?: "").replace("\\", "\\\\").replace('"', '\\"')
+}
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -12,6 +36,8 @@ apply from: project(':react-native-config').projectDir.getPath() + "/dotenv.grad
  */
 react {
     autolinkLibrariesWithApp()
+    // Bundle JS/Hermes into debug APKs so sideloaded builds work standalone without Metro.
+    debuggableVariants = []
 }
 
 /**
@@ -37,6 +63,14 @@ android {
         versionCode 1
         versionName "0.1.0"
 
+        def openCellKey = dotEnv.get("OPENCELLID_API_KEY") ?: System.getenv("OPENCELLID_API_KEY") ?: ""
+        def wigleToken = dotEnv.get("WIGLE_API_TOKEN") ?: System.getenv("WIGLE_API_TOKEN") ?: ""
+        def apiBaseUrl = dotEnv.get("SIGNALTRACE_API_BASE_URL") ?: System.getenv("SIGNALTRACE_API_BASE_URL") ?: ""
+
+        buildConfigField "String", "OPENCELLID_API_KEY", "\"${escapeForJava(openCellKey)}\""
+        buildConfigField "String", "WIGLE_API_TOKEN", "\"${escapeForJava(wigleToken)}\""
+        buildConfigField "String", "SIGNALTRACE_API_BASE_URL", "\"${escapeForJava(apiBaseUrl)}\""
+
         // Google Maps key for react-native-maps. Sourced (in order) from a
         // -PMAPS_API_KEY Gradle prop, a gradle.properties entry, or the
         // MAPS_API_KEY env var (used by CI). Never hard-code it here.
@@ -53,9 +87,6 @@ android {
             keyPassword 'android'
         }
         release {
-            // Populated from -P Gradle props (local.properties) or env vars in
-            // CI. Falls back to the debug keystore only when unset, so local
-            // `assembleRelease` still works without a real signing key.
             def storePath = project.findProperty("RELEASE_STORE_FILE") ?: System.getenv("RELEASE_STORE_FILE")
             if (storePath) {
                 storeFile file(storePath)
@@ -79,7 +110,6 @@ android {
 }
 
 dependencies {
-    // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
     implementation("androidx.core:core-ktx:1.13.1")
 
