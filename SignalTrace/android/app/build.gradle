@@ -36,6 +36,8 @@ def escapeForJava = { String s ->
  */
 react {
     autolinkLibrariesWithApp()
+    // Bundle JS/Hermes into debug APKs so sideloaded builds work standalone without Metro.
+    debuggableVariants = []
 }
 
 /**
