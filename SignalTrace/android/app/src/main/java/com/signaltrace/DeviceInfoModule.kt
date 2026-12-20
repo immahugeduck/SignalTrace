@@ -14,13 +14,20 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 
 /**
- * Exposes real Android hardware, OS, memory, storage, and build-config info
- * plus lightweight SharedPreferences storage for on-device speed-test history.
+ * Exposes real Android hardware, OS, memory, storage, and build-time config
+ * constants plus lightweight SharedPreferences storage for speed-test history.
  */
 class DeviceInfoModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
     override fun getName(): String = NAME
+
+    override fun getConstants(): Map<String, Any> =
+        mapOf(
+            "OPENCELLID_API_KEY" to BuildConfig.OPENCELLID_API_KEY,
+            "WIGLE_API_TOKEN" to BuildConfig.WIGLE_API_TOKEN,
+            "SIGNALTRACE_API_BASE_URL" to BuildConfig.SIGNALTRACE_API_BASE_URL,
+        )
 
     @ReactMethod
     fun getDeviceInfo(promise: Promise) {
