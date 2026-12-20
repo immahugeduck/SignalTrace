@@ -23,6 +23,7 @@ interface NetworkStoreState {
   network: NetworkInfo;
   publicIp: PublicIpInfo | null;
   publicIpError: string | null;
+  diagnosticsError: string | null;
   ping: PingResult | null;
   findings: NetworkFinding[];
   loadingDiagnostics: boolean;
@@ -41,6 +42,7 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
   network: EMPTY_NETWORK,
   publicIp: null,
   publicIpError: null,
+  diagnosticsError: null,
   ping: null,
   findings: [],
   loadingDiagnostics: false,
@@ -53,7 +55,10 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
   },
 
   refreshDiagnostics: async () => {
-    set({ loadingDiagnostics: true, publicIpError: null });
+    if (get().loadingDiagnostics) {
+      return;
+    }
+    set({ loadingDiagnostics: true, publicIpError: null, diagnosticsError: null });
     try {
       const [netState, deviceInfo] = await Promise.all([
         NetInfo.fetch(),
@@ -91,12 +96,14 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
         network,
         publicIp,
         publicIpError,
+        diagnosticsError: null,
         ping: pingResult,
         findings,
         loadingDiagnostics: false,
       });
-    } catch {
-      set({ loadingDiagnostics: false });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to refresh network diagnostics.';
+      set({ loadingDiagnostics: false, diagnosticsError: message });
     }
   },
 

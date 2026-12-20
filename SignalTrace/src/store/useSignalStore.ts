@@ -96,10 +96,10 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
         set({ events });
       }
 
+      const history = get().snapshots.map((item) => item.reading);
       const enriched = await Promise.all(
         currentReadings.map(async (reading) => {
           const lookup = await resolveTower(reading);
-          const history = get().snapshots.map((item) => item.reading);
           const ghostAssessment = assessGhostTower(reading, history, lookup.tower, lookup.status);
           const isServing = serving != null && reading === serving;
           if (isServing) {
@@ -162,9 +162,18 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
       if (get().isScanning) {
         return;
       }
-      set({ isScanning: true });
+      set({ isScanning: true, lastError: undefined });
       await scanOnce();
-      scanTimer = setInterval(scanOnce, 5000);
+      // Guard against stopScan() being called while the initial scanOnce() was in flight.
+      if (!get().isScanning) {
+        return;
+      }
+      if (scanTimer) {
+        clearInterval(scanTimer);
+      }
+      scanTimer = setInterval(() => {
+        void scanOnce();
+      }, 5000);
     },
     stopScan: () => {
       if (scanTimer) {

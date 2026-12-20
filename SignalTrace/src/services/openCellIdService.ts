@@ -1,6 +1,8 @@
 import { appConfig } from '@/config';
 import { CellReading, TowerLookupResult } from '@/types';
 
+const REQUEST_TIMEOUT_MS = 8000;
+
 interface OpenCellIdResponse {
   lat?: number;
   lon?: number;
@@ -17,12 +19,12 @@ export async function fetchTowerFromOpenCellId(
     return { status: 'not_configured' };
   }
 
-  if (!reading.mcc || !reading.mnc || !reading.cid) {
+  if (reading.mcc == null || reading.mnc == null || reading.cid == null) {
     return { status: 'error', error: 'Incomplete cell identity' };
   }
 
   const lac = reading.lac ?? reading.tac;
-  if (!lac) {
+  if (lac == null) {
     return { status: 'error', error: 'Missing LAC/TAC' };
   }
 
@@ -35,8 +37,13 @@ export async function fetchTowerFromOpenCellId(
     format: 'json',
   });
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
   try {
-    const response = await fetch(`https://opencellid.org/cell/get?${params.toString()}`);
+    const response = await fetch(`https://opencellid.org/cell/get?${params.toString()}`, {
+      signal: controller.signal,
+    });
     if (response.status === 404) {
       return { status: 'not_found' };
     }
@@ -72,9 +79,16 @@ export async function fetchTowerFromOpenCellId(
 
     return { status: 'error', error: payload.error ?? 'Unexpected OpenCellID response' };
   } catch (err) {
+    const timedOut = controller.signal.aborted;
     return {
       status: 'error',
-      error: err instanceof Error ? err.message : 'OpenCellID request failed',
+      error: timedOut
+        ? 'OpenCellID request timed out'
+        : err instanceof Error
+          ? err.message
+          : 'OpenCellID request failed',
     };
+  } finally {
+    clearTimeout(timer);
   }
 }

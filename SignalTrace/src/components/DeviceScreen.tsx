@@ -1,17 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { deviceInfoModule } from '@/native/SignalTraceNative';
 import { DeviceInfo } from '@/types';
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return '0 B';
-  }
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
-  const val = bytes / Math.pow(1024, i);
-  return `${val.toFixed(val >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
-}
+import { formatBytes } from '@/utils/format';
 
 export function DeviceScreen(): React.JSX.Element {
   const [info, setInfo] = useState<DeviceInfo | null>(null);
@@ -51,12 +42,16 @@ export function DeviceScreen(): React.JSX.Element {
         Real hardware, OS, memory, and storage telemetry reported directly by Android.
       </Text>
 
-      {error ? <Text style={styles.err}>{error}</Text> : null}
+      {error ? (
+        <Text style={styles.err} accessibilityRole="alert">
+          {error}
+        </Text>
+      ) : null}
 
       {info ? (
         <>
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Hardware & OS</Text>
+            <Text style={styles.cardTitle}>Hardware &amp; OS</Text>
             <Text style={styles.row}>Manufacturer: {info.manufacturer}</Text>
             <Text style={styles.row}>Brand: {info.brand}</Text>
             <Text style={styles.row}>Model: {info.model} ({info.device})</Text>
@@ -91,10 +86,18 @@ export function DeviceScreen(): React.JSX.Element {
           ) : null}
         </>
       ) : loading ? (
-        <Text style={styles.lede}>Reading device info…</Text>
+        <View style={styles.loadingRow}>
+          <ActivityIndicator size="small" color="#38bdf8" />
+          <Text style={styles.lede}>Reading device info…</Text>
+        </View>
       ) : null}
 
-      <Pressable style={styles.btn} onPress={() => void load()} disabled={loading}>
+      <Pressable
+        style={[styles.btn, loading ? styles.btnDisabled : undefined]}
+        onPress={() => void load()}
+        disabled={loading}
+        accessibilityRole="button"
+      >
         <Text style={styles.btnLabel}>{loading ? 'Refreshing…' : 'Refresh Device Info'}</Text>
       </Pressable>
     </View>
@@ -105,6 +108,7 @@ const styles = StyleSheet.create({
   wrap: { gap: 12 },
   lede: { color: '#94a3b8', fontSize: 13 },
   err: { color: '#fca5a5', fontSize: 13 },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
   card: {
     backgroundColor: '#0f1b2a',
     borderRadius: 14,
@@ -129,5 +133,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     alignItems: 'center',
   },
+  btnDisabled: { opacity: 0.7 },
   btnLabel: { color: '#f8fafc', fontWeight: '700' },
 });

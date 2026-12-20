@@ -24,6 +24,7 @@ export function NetworkSpeedScreen(): React.JSX.Element {
     network,
     publicIp,
     publicIpError,
+    diagnosticsError,
     ping,
     findings,
     loadingDiagnostics,
@@ -111,6 +112,11 @@ export function NetworkSpeedScreen(): React.JSX.Element {
             <Text style={styles.statLabel}>VPN</Text>
           </View>
         </View>
+        {diagnosticsError ? (
+          <Text style={styles.err} accessibilityRole="alert">
+            {diagnosticsError}
+          </Text>
+        ) : null}
         {findings.map((f) => (
           <View key={f.id} style={styles.findingRow}>
             <View style={[styles.dot, { backgroundColor: levelColor(f.level) }]} />

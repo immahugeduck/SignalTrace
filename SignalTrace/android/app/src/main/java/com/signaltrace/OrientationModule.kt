@@ -5,6 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -22,12 +23,19 @@ class OrientationModule(reactContext: ReactApplicationContext) :
 
     private var sensorManager: SensorManager? = null
     private var rotationSensor: Sensor? = null
+    @Volatile
     private var listening = false
+    private var lastEmitElapsedMs = 0L
 
     private val rotationMatrix = FloatArray(9)
     private val orientation = FloatArray(3)
 
     override fun getName(): String = NAME
+
+    override fun invalidate() {
+        stopInternal()
+        super.invalidate()
+    }
 
     @ReactMethod
     fun start(promise: Promise) {
@@ -44,6 +52,7 @@ class OrientationModule(reactContext: ReactApplicationContext) :
         }
         sensorManager = manager
         rotationSensor = sensor
+        lastEmitElapsedMs = 0L
         manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_UI)
         listening = true
         promise.resolve(true)
@@ -51,15 +60,30 @@ class OrientationModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun stop(promise: Promise) {
-        sensorManager?.unregisterListener(this)
-        listening = false
+        stopInternal()
         promise.resolve(true)
+    }
+
+    private fun stopInternal() {
+        if (listening) {
+            sensorManager?.unregisterListener(this)
+            listening = false
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) {
             return
         }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEmitElapsedMs < MIN_EMIT_INTERVAL_MS) {
+            return
+        }
+        if (!reactApplicationContext.hasActiveReactInstance()) {
+            return
+        }
+        lastEmitElapsedMs = now
+
         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
         SensorManager.getOrientation(rotationMatrix, orientation)
         // orientation[0] is azimuth in radians (-pi..pi); convert to 0..360.
@@ -80,5 +104,6 @@ class OrientationModule(reactContext: ReactApplicationContext) :
 
     companion object {
         const val NAME = "SignalTraceOrientation"
+        private const val MIN_EMIT_INTERVAL_MS = 100L
     }
 }

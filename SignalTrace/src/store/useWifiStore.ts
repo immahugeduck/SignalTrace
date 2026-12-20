@@ -16,10 +16,13 @@ interface WifiState {
   scan: () => Promise<void>;
 }
 
-export const useWifiStore = create<WifiState>((set) => ({
+export const useWifiStore = create<WifiState>((set, get) => ({
   accessPoints: [],
   scanning: false,
   scan: async () => {
+    if (get().scanning) {
+      return;
+    }
     if (!wifiScannerModule) {
       set({ error: 'Wi-Fi scanner native module is not in this build.' });
       return;

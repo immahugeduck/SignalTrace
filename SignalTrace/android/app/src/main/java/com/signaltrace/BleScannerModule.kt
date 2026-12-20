@@ -30,6 +30,7 @@ class BleScannerModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
     private var scanner: BluetoothLeScanner? = null
+    @Volatile
     private var scanning = false
 
     private val scanCallback =
@@ -43,6 +44,7 @@ class BleScannerModule(reactContext: ReactApplicationContext) :
             }
 
             override fun onScanFailed(errorCode: Int) {
+                scanning = false
                 val map = Arguments.createMap()
                 map.putInt("errorCode", errorCode)
                 emit("SignalTraceBleScanFailed", map)
@@ -50,6 +52,11 @@ class BleScannerModule(reactContext: ReactApplicationContext) :
         }
 
     override fun getName(): String = NAME
+
+    override fun invalidate() {
+        stopScanInternal()
+        super.invalidate()
+    }
 
     @ReactMethod
     fun isSupported(promise: Promise) {
@@ -95,23 +102,31 @@ class BleScannerModule(reactContext: ReactApplicationContext) :
             scanning = true
             promise.resolve(true)
         } catch (error: SecurityException) {
+            scanning = false
             promise.reject("PERMISSION_DENIED", error.message, error)
         } catch (error: Exception) {
+            scanning = false
             promise.reject("SCAN_FAILED", error.message, error)
         }
     }
 
     @ReactMethod
     fun stopScan(promise: Promise) {
+        stopScanInternal()
+        promise.resolve(true)
+    }
+
+    private fun stopScanInternal() {
         try {
             if (scanning && hasScanPermission()) {
                 scanner?.stopScan(scanCallback)
             }
-        } catch (error: SecurityException) {
+        } catch (_: SecurityException) {
             // Losing the permission mid-scan is non-fatal; just fall through.
+        } catch (_: Exception) {
+            // Best-effort cleanup if Bluetooth was turned off mid-scan.
         } finally {
             scanning = false
-            promise.resolve(true)
         }
     }
 
@@ -182,6 +197,9 @@ class BleScannerModule(reactContext: ReactApplicationContext) :
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) result.isConnectable else true
 
     private fun emit(event: String, payload: WritableMap) {
+        if (!reactApplicationContext.hasActiveReactInstance()) {
+            return
+        }
         reactApplicationContext
             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
             .emit(event, payload)

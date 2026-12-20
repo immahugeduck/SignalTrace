@@ -17,7 +17,6 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
 
 /**
@@ -79,10 +78,38 @@ class TrafficModule(reactContext: ReactApplicationContext) :
         }
 
         try {
+            val perUid = HashMap<Int, LongArray>() // uid -> [rx, tx]
+            val start = startMillis.toLong()
+            val end = endMillis.toLong()
+
+            // Isolate mobile and Wi-Fi queries so a permission restriction on
+            // one transport does not block per-app readings on the other.
+            runCatching {
+                @Suppress("DEPRECATION")
+                collectIntoMap(statsManager, ConnectivityManager.TYPE_MOBILE, start, end, perUid)
+            }
+            runCatching {
+                @Suppress("DEPRECATION")
+                collectIntoMap(statsManager, ConnectivityManager.TYPE_WIFI, start, end, perUid)
+            }
+
             val result = Arguments.createArray()
-            // Aggregate mobile + wifi per uid over the requested window.
-            collectByUid(statsManager, ConnectivityManager.TYPE_MOBILE, startMillis.toLong(), endMillis.toLong(), result, context)
-            collectByUid(statsManager, ConnectivityManager.TYPE_WIFI, startMillis.toLong(), endMillis.toLong(), result, context)
+            val now = System.currentTimeMillis().toDouble()
+            for ((uid, bytes) in perUid) {
+                if (bytes[0] == 0L && bytes[1] == 0L) {
+                    continue
+                }
+                val map: WritableMap = Arguments.createMap()
+                map.putInt("uid", uid)
+                map.putDouble("rxBytes", bytes[0].toDouble())
+                map.putDouble("txBytes", bytes[1].toDouble())
+                map.putDouble("timestamp", now)
+                resolvePackage(context, uid)?.let { (pkg, label) ->
+                    map.putString("packageName", pkg)
+                    map.putString("appLabel", label)
+                }
+                result.pushMap(map)
+            }
             promise.resolve(result)
         } catch (error: SecurityException) {
             promise.reject("PERMISSION_DENIED", error.message, error)
@@ -91,43 +118,25 @@ class TrafficModule(reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun collectByUid(
+    private fun collectIntoMap(
         statsManager: NetworkStatsManager,
         networkType: Int,
         start: Long,
         end: Long,
-        out: WritableArray,
-        context: Context,
+        perUid: HashMap<Int, LongArray>,
     ) {
         val stats: NetworkStats =
             statsManager.querySummary(networkType, null, start, end) ?: return
-        val bucket = NetworkStats.Bucket()
-        // Accumulate per uid because a uid appears once per state/tag bucket.
-        val perUid = HashMap<Int, LongArray>() // uid -> [rx, tx]
-
-        while (stats.hasNextBucket()) {
-            stats.getNextBucket(bucket)
-            val entry = perUid.getOrPut(bucket.uid) { LongArray(2) }
-            entry[0] += bucket.rxBytes
-            entry[1] += bucket.txBytes
-        }
-        stats.close()
-
-        val now = System.currentTimeMillis().toDouble()
-        for ((uid, bytes) in perUid) {
-            if (bytes[0] == 0L && bytes[1] == 0L) {
-                continue
+        try {
+            val bucket = NetworkStats.Bucket()
+            while (stats.hasNextBucket()) {
+                stats.getNextBucket(bucket)
+                val entry = perUid.getOrPut(bucket.uid) { LongArray(2) }
+                entry[0] += bucket.rxBytes
+                entry[1] += bucket.txBytes
             }
-            val map: WritableMap = Arguments.createMap()
-            map.putInt("uid", uid)
-            map.putDouble("rxBytes", bytes[0].toDouble())
-            map.putDouble("txBytes", bytes[1].toDouble())
-            map.putDouble("timestamp", now)
-            resolvePackage(context, uid)?.let { (pkg, label) ->
-                map.putString("packageName", pkg)
-                map.putString("appLabel", label)
-            }
-            out.pushMap(map)
+        } finally {
+            stats.close()
         }
     }
 
