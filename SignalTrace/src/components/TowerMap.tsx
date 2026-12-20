@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import MapView, { Marker } from 'react-native-maps';
+import { Card, KeyValueRow, SectionHeader } from '@/components/ui/Primitives';
 import { deviceInfoModule } from '@/native/SignalTraceNative';
+import { colors, radius, space, type } from '@/theme';
 import { ScanSnapshot, TowerRecord } from '@/types';
 
 interface TowerMapProps {
@@ -49,63 +51,62 @@ export function TowerMap({ snapshots }: TowerMapProps): React.JSX.Element {
     return Array.from(map.values());
   }, [snapshots]);
 
+  const first = points[0];
+
   if (mapsKeyConfigured === false) {
     return (
-      <View style={styles.empty}>
-        <Text style={styles.emptyTitle}>Map tiles disabled (MAPS_API_KEY not configured)</Text>
-        <Text style={styles.emptyText}>
-          Add MAPS_API_KEY as a GitHub Actions secret and rebuild to enable Google Maps tiles.
+      <Card style={styles.unavailableCard}>
+        <SectionHeader title="TOWER MAP" />
+        <Text style={type.body}>
+          Tower map unavailable: Google Maps API key is not configured in this build.
         </Text>
         {points.length > 0 ? (
-          <View style={styles.coordList}>
-            {points.slice(-5).map((tower) => (
-              <Text key={towerKey(tower)} style={styles.coordText}>
-                CID {tower.cid ?? 'Unknown'} ({tower.source}): {tower.latitude.toFixed(5)},{' '}
-                {tower.longitude.toFixed(5)}
-              </Text>
+          <View style={styles.coordsList}>
+            {points.slice(0, 6).map((tower) => (
+              <KeyValueRow
+                key={towerKey(tower)}
+                first={tower === points[0]}
+                label={`CID ${tower.cid ?? '—'} · ${tower.source}`}
+                value={`${tower.latitude.toFixed(4)}, ${tower.longitude.toFixed(4)}`}
+                mono
+              />
             ))}
           </View>
         ) : null}
-      </View>
+      </Card>
     );
   }
 
-  if (points.length === 0) {
+  if (!first || mapsKeyConfigured === null) {
     return (
-      <View style={styles.empty}>
-        <Text style={styles.emptyText}>
-          Tower map will appear when OpenCellID or WiGLE resolves coordinates.
+      <Card style={styles.unavailableCard}>
+        <SectionHeader title="TOWER MAP" />
+        <Text style={type.body}>
+          {mapsKeyConfigured === null
+            ? 'Checking map configuration…'
+            : 'No resolved tower coordinates yet. Start a scan with OpenCellID or WiGLE configured to plot serving towers.'}
         </Text>
-      </View>
+      </Card>
     );
   }
 
-  if (mapsKeyConfigured === null) {
-    return (
-      <View style={styles.empty}>
-        <Text style={styles.emptyText}>Checking map configuration…</Text>
-      </View>
-    );
-  }
-
-  const latestTower = points[points.length - 1];
   return (
-    <View style={styles.wrapper}>
+    <View style={styles.mapFrame}>
       <MapView
         style={styles.map}
         initialRegion={{
-          latitude: latestTower.latitude,
-          longitude: latestTower.longitude,
-          latitudeDelta: 0.12,
-          longitudeDelta: 0.12,
+          latitude: first.latitude,
+          longitude: first.longitude,
+          latitudeDelta: 0.04,
+          longitudeDelta: 0.04,
         }}
       >
         {points.map((tower) => (
           <Marker
             key={towerKey(tower)}
             coordinate={{ latitude: tower.latitude, longitude: tower.longitude }}
-            title={`CID ${tower.cid ?? 'Unknown'}`}
-            description={`${tower.source} | confidence ${Math.round(tower.confidence * 100)}%`}
+            title={`Tower ${tower.cid ?? 'Unknown'}`}
+            description={`Source: ${tower.source}`}
           />
         ))}
       </MapView>
@@ -114,37 +115,21 @@ export function TowerMap({ snapshots }: TowerMapProps): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  wrapper: {
+  mapFrame: {
     height: 220,
-    borderRadius: 16,
+    borderRadius: radius.card,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: '#1f2937',
+    borderColor: colors.line,
+    backgroundColor: colors.card,
   },
   map: {
     flex: 1,
   },
-  empty: {
-    backgroundColor: '#111827',
-    borderRadius: 16,
-    padding: 16,
-    gap: 6,
+  unavailableCard: {
+    gap: space.sm,
   },
-  emptyTitle: {
-    color: '#fbbf24',
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  emptyText: {
-    color: '#d1d5db',
-    fontSize: 13,
-  },
-  coordList: {
-    marginTop: 6,
-    gap: 4,
-  },
-  coordText: {
-    color: '#93c5fd',
-    fontSize: 12,
+  coordsList: {
+    marginTop: 4,
   },
 });

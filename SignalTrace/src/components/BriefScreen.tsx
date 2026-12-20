@@ -1,26 +1,162 @@
 import React, { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Icon, IconName } from '@/components/ui/Icons';
+import { Button, Card, EmptyState, Pill, PillTone, Sheet } from '@/components/ui/Primitives';
 import { appConfig } from '@/config';
-import { localBrief, sanitizeBriefInput } from '@/services/sanitizeBrief';
+import {
+  localBrief,
+  SanitizedBriefPayload,
+  sanitizeBriefInput,
+} from '@/services/sanitizeBrief';
 import { useBleStore } from '@/store/useBleStore';
 import { useNetworkStore } from '@/store/useNetworkStore';
 import { useSignalStore } from '@/store/useSignalStore';
 import { useTrafficStore } from '@/store/useTrafficStore';
 import { useWifiStore } from '@/store/useWifiStore';
+import { colors, formatTime, primitives, space, type } from '@/theme';
 
 const REMOTE_BRIEF_TIMEOUT_MS = 8000;
 
-export function BriefScreen(): React.JSX.Element {
-  const [text, setText] = useState('');
+interface BriefGroupCard {
+  id: string;
+  icon: IconName;
+  title: string;
+  badgeLabel: string;
+  badgeTone: PillTone;
+  lines: string[];
+}
+
+function buildGroupedCards(payload: SanitizedBriefPayload): BriefGroupCard[] {
+  const openOrWeakWifi =
+    (payload.wifi.securityCounts.open ?? 0) + (payload.wifi.securityCounts.weak ?? 0);
+  const netFlags = payload.network.findingRiskCount + payload.network.findingCautionCount;
+
+  const cards: BriefGroupCard[] = [
+    {
+      id: 'cellular',
+      icon: 'cellular',
+      title: 'Cellular & RF',
+      badgeLabel: payload.cells.ghostFlagCount > 0 ? `${payload.cells.ghostFlagCount} lead(s)` : 'Clear',
+      badgeTone: payload.cells.ghostFlagCount > 0 ? 'warn' : 'good',
+      lines: [
+        `${payload.cells.count} visible cell(s) · Radios: ${payload.cells.radios.join(', ') || 'none'}`,
+        payload.cells.strongestRsrp != null
+          ? `Strongest RSRP: ${payload.cells.strongestRsrp} dBm`
+          : 'Strongest RSRP: —',
+        payload.cells.ghostFlagCount > 0
+          ? `Pattern heuristics flagged ${payload.cells.ghostFlagCount} reading(s) (lead, not proof).`
+          : 'No suspicious tower patterns in the current window.',
+      ],
+    },
+    {
+      id: 'detections',
+      icon: 'shield',
+      title: 'Baseline & Detections',
+      badgeLabel:
+        payload.detections.totalEvents > 0
+          ? `${payload.detections.totalEvents} event(s)`
+          : 'Baseline',
+      badgeTone: payload.detections.totalEvents > 0 ? 'warn' : 'neutral',
+      lines: [
+        `${payload.detections.baselineKnownTowers} known tower(s) from ${payload.detections.baselineReadings} reading(s).`,
+        payload.detections.totalEvents > 0
+          ? Object.entries(payload.detections.countsByKind)
+              .map(([k, n]) => `${k.replace(/_/g, ' ')}: ${n}`)
+              .join(' · ')
+          : 'No new-tower, downgrade, handoff-latency, LAC/TAC, or signal-drop events.',
+      ],
+    },
+    {
+      id: 'wifi',
+      icon: 'wifi',
+      title: 'Wi-Fi Environment',
+      badgeLabel: openOrWeakWifi > 0 ? `${openOrWeakWifi} open/weak` : `${payload.wifi.apCount} APs`,
+      badgeTone: openOrWeakWifi > 0 ? 'warn' : 'neutral',
+      lines: [
+        `${payload.wifi.apCount} access point(s) · Bands: ${payload.wifi.bands.join(', ') || 'none'}`,
+        openOrWeakWifi > 0
+          ? 'Open or weak encryption APs detected. Prefer WPA2/WPA3 networks.'
+          : 'No open/WEP/TKIP APs in this sweep.',
+        payload.wifi.duplicateSsidGroups > 0
+          ? `${payload.wifi.duplicateSsidGroups} SSID(s) on multiple BSSIDs (mesh, extender, or lookalike).`
+          : 'No duplicate SSID groups detected.',
+      ],
+    },
+    {
+      id: 'bluetooth',
+      icon: 'bluetooth',
+      title: 'Bluetooth LE',
+      badgeLabel: `${payload.bluetooth.deviceCount} nearby`,
+      badgeTone: 'neutral',
+      lines: [
+        `${payload.bluetooth.deviceCount} advertisement(s) (${payload.bluetooth.namedCount} named).`,
+      ],
+    },
+    {
+      id: 'network',
+      icon: 'network',
+      title: 'Network & Speed',
+      badgeLabel:
+        payload.network.findingRiskCount > 0
+          ? 'Risk'
+          : netFlags > 0
+            ? 'Caution'
+            : payload.network.isConnected
+              ? 'Online'
+              : 'Offline',
+      badgeTone:
+        payload.network.findingRiskCount > 0
+          ? 'bad'
+          : netFlags > 0
+            ? 'warn'
+            : payload.network.isConnected
+              ? 'good'
+              : 'neutral',
+      lines: [
+        `${payload.network.connectionType.toUpperCase()} · VPN ${payload.network.isVpn ? 'ON' : 'OFF'}`,
+        payload.network.latencyMs != null
+          ? `Latency: ${payload.network.latencyMs} ms (jitter ${payload.network.jitterMs ?? '—'} ms)`
+          : 'Latency: —',
+        payload.network.speedRunCount > 0
+          ? `Latest speed: ${payload.network.latestDownloadMbps ?? '—'} ↓ / ${payload.network.latestUploadMbps ?? '—'} ↑ Mbps (${payload.network.speedRunCount} saved)`
+          : 'No saved speed tests yet.',
+      ],
+    },
+    {
+      id: 'traffic',
+      icon: 'alert',
+      title: 'Traffic Anomalies',
+      badgeLabel: payload.traffic.anomalyCount > 0 ? `${payload.traffic.anomalyCount} alert(s)` : 'Normal',
+      badgeTone: payload.traffic.anomalyCount > 0 ? 'bad' : 'good',
+      lines: [
+        payload.traffic.anomalyCount > 0
+          ? `${payload.traffic.anomalyCount} anomaly alert(s) (${payload.traffic.severities.join(', ')}).`
+          : 'No unusual traffic bursts recorded.',
+      ],
+    },
+  ];
+
+  return cards;
+}
+
+interface BriefContentProps {
+  onRenderFooter?: (footer: React.ReactNode) => void;
+}
+
+function useBriefRunner() {
+  const [payload, setPayload] = useState<SanitizedBriefPayload | null>(null);
+  const [remoteText, setRemoteText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [source, setSource] = useState<'local' | 'remote' | null>(null);
+  const [generatedAt, setGeneratedAt] = useState<number | null>(null);
+  const [showPrivacyNote, setShowPrivacyNote] = useState(false);
 
   const run = async () => {
     setBusy(true);
     try {
       const snapshots = useSignalStore.getState().snapshots;
       const netState = useNetworkStore.getState();
-      const payload = sanitizeBriefInput({
+      const nextPayload = sanitizeBriefInput({
         cells: snapshots.map((s) => s.reading),
         ghostFlagCount: snapshots.filter((s) => s.ghostAssessment.isLikelyGhost).length,
         wifi: useWifiStore.getState().accessPoints,
@@ -33,8 +169,9 @@ export function BriefScreen(): React.JSX.Element {
         detectionEvents: useSignalStore.getState().events,
         baseline: useSignalStore.getState().baseline,
       });
-      const fallback = localBrief(payload);
+      const fallback = localBrief(nextPayload);
       const base = appConfig.signalTraceApiBaseUrl.replace(/\/$/, '');
+
       if (base) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), REMOTE_BRIEF_TIMEOUT_MS);
@@ -42,13 +179,15 @@ export function BriefScreen(): React.JSX.Element {
           const res = await fetch(`${base}/api/brief`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: JSON.stringify(nextPayload),
             signal: controller.signal,
           });
           if (res.ok) {
             const json = (await res.json()) as { brief?: string };
-            setText(json.brief?.trim() || fallback);
+            setPayload(nextPayload);
+            setRemoteText(json.brief?.trim() || fallback);
             setSource('remote');
+            setGeneratedAt(Date.now());
             return;
           }
         } catch {
@@ -57,63 +196,209 @@ export function BriefScreen(): React.JSX.Element {
           clearTimeout(timer);
         }
       }
-      setText(fallback);
+
+      setPayload(nextPayload);
+      setRemoteText(null);
       setSource('local');
+      setGeneratedAt(Date.now());
     } finally {
       setBusy(false);
     }
   };
 
+  return {
+    payload,
+    remoteText,
+    busy,
+    source,
+    generatedAt,
+    showPrivacyNote,
+    setShowPrivacyNote,
+    run,
+  };
+}
+
+function BriefBody({
+  payload,
+  remoteText,
+  source,
+  showPrivacyNote,
+  onTogglePrivacy,
+}: {
+  payload: SanitizedBriefPayload | null;
+  remoteText: string | null;
+  source: 'local' | 'remote' | null;
+  showPrivacyNote: boolean;
+  onTogglePrivacy: () => void;
+}): React.JSX.Element {
+  const leadsCount = payload
+    ? payload.cells.ghostFlagCount +
+      payload.detections.totalEvents +
+      payload.traffic.anomalyCount +
+      payload.network.findingRiskCount
+    : 0;
+
+  const cards = payload ? buildGroupedCards(payload) : [];
+
   return (
     <View style={styles.wrap}>
-      <Text style={styles.lede}>
-        Combined privacy-minimized brief across Cellular, Wi-Fi, Bluetooth, Traffic, and
-        Network/Speed. Only counts, radio types, security classes, speeds, and heuristic
-        flags are used. No BSSID, MAC, cell ID, IP, or device name leaves the phone.
-      </Text>
-      <Pressable
-        style={[styles.btn, busy ? styles.btnDisabled : undefined]}
-        onPress={() => void run()}
-        disabled={busy}
-        accessibilityRole="button"
-      >
-        {busy ? (
-          <View style={styles.btnContent}>
-            <ActivityIndicator size="small" color="#f8fafc" />
-            <Text style={styles.btnLabel}>Building…</Text>
-          </View>
-        ) : (
-          <Text style={styles.btnLabel}>Generate Brief</Text>
-        )}
-      </Pressable>
-      {source ? (
-        <Text style={styles.meta}>Source: {source === 'remote' ? 'API' : 'on-device'}</Text>
-      ) : null}
-      {text ? (
-        <View style={styles.bodyCard}>
-          <Text style={styles.body}>{text}</Text>
-        </View>
-      ) : (
-        <View style={styles.empty}>
-          <Text style={styles.meta}>
-            Run scans in Cellular, Wi-Fi, BLE, or Network first, then tap Generate Brief to build
-            an on-device summary.
+      <View style={styles.pillsRow}>
+        {payload ? (
+          <Pill
+            label={leadsCount > 0 ? `${leadsCount} lead(s) to review` : 'No critical flags'}
+            tone={leadsCount > 0 ? 'warn' : 'good'}
+            dot
+          />
+        ) : null}
+        <Pressable onPress={onTogglePrivacy} accessibilityRole="button">
+          <Pill label="Nothing leaves this phone ⓘ" tone="neutral" />
+        </Pressable>
+        {source ? (
+          <Pill label={source === 'remote' ? 'Source: API' : 'Source: on-device'} tone="neutral" />
+        ) : null}
+      </View>
+
+      {showPrivacyNote ? (
+        <Card style={styles.privacyCard}>
+          <Text style={type.body}>
+            Only counts, radio types, security classes, speeds, and heuristic flags are used. No
+            BSSID, MAC address, cell ID, public IP, or device name leaves this phone.
           </Text>
-        </View>
+        </Card>
+      ) : null}
+
+      {!payload ? (
+        <EmptyState
+          icon="brief"
+          title="No brief generated yet"
+          body="Generate a brief to summarize what this phone has measured across Cellular, Wi-Fi, Bluetooth, Traffic, and Network."
+        />
+      ) : remoteText ? (
+        <Card style={styles.groupCard}>
+          <Text style={type.body}>{remoteText}</Text>
+        </Card>
+      ) : (
+        <>
+          {cards.map((group) => (
+            <Card key={group.id} style={styles.groupCard}>
+              <View style={styles.groupHeader}>
+                <View style={styles.groupLeft}>
+                  <View style={primitives.iconTile}>
+                    <Icon name={group.icon} color={colors.accentText} size={17} />
+                  </View>
+                  <Text style={type.rowTitle}>{group.title}</Text>
+                </View>
+                <Pill label={group.badgeLabel} tone={group.badgeTone} />
+              </View>
+              <View style={styles.groupLines}>
+                {group.lines.map((line, i) => (
+                  <Text key={i} style={type.body}>
+                    {line}
+                  </Text>
+                ))}
+              </View>
+            </Card>
+          ))}
+          <Card style={styles.nextChecks}>
+            <Text style={type.sectionLabel}>NEXT CHECKS</Text>
+            <Text style={type.body}>
+              Keep Location On before Wi-Fi/cell scans; treat one-off RSSI jumps as noise; do not
+              treat BLE broadcast names as verified identity.
+            </Text>
+          </Card>
+        </>
       )}
     </View>
   );
 }
 
+interface BriefSheetProps {
+  visible: boolean;
+  onClose: () => void;
+}
+
+export function BriefSheet({ visible, onClose }: BriefSheetProps): React.JSX.Element {
+  const brief = useBriefRunner();
+
+  return (
+    <Sheet
+      visible={visible}
+      title="Brief"
+      subtitle={
+        brief.generatedAt
+          ? `On-device summary · generated ${formatTime(brief.generatedAt)}`
+          : 'On-device summary across all radios'
+      }
+      onClose={onClose}
+      footer={
+        <Button
+          label={
+            brief.busy
+              ? 'Building…'
+              : brief.payload
+                ? 'Regenerate Brief'
+                : 'Generate Brief'
+          }
+          loading={brief.busy}
+          onPress={() => void brief.run()}
+        />
+      }
+    >
+      <BriefBody
+        payload={brief.payload}
+        remoteText={brief.remoteText}
+        source={brief.source}
+        showPrivacyNote={brief.showPrivacyNote}
+        onTogglePrivacy={() => brief.setShowPrivacyNote((v) => !v)}
+      />
+    </Sheet>
+  );
+}
+
+export function BriefScreen(_props?: BriefContentProps): React.JSX.Element {
+  const brief = useBriefRunner();
+
+  return (
+    <View style={styles.wrap}>
+      <Button
+        label={
+          brief.busy
+            ? 'Building…'
+            : brief.payload
+              ? 'Regenerate Brief'
+              : 'Generate Brief'
+        }
+        loading={brief.busy}
+        onPress={() => void brief.run()}
+      />
+      <BriefBody
+        payload={brief.payload}
+        remoteText={brief.remoteText}
+        source={brief.source}
+        showPrivacyNote={brief.showPrivacyNote}
+        onTogglePrivacy={() => brief.setShowPrivacyNote((v) => !v)}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  wrap: { gap: 10 },
-  lede: { color: '#94a3b8', fontSize: 13, lineHeight: 18 },
-  btn: { backgroundColor: '#2563eb', borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
-  btnDisabled: { opacity: 0.7 },
-  btnContent: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  btnLabel: { color: '#f8fafc', fontWeight: '700' },
-  meta: { color: '#94a3b8', fontSize: 12 },
-  empty: { backgroundColor: '#0f1b2a', borderRadius: 10, padding: 14 },
-  bodyCard: { backgroundColor: '#0f1b2a', borderRadius: 12, padding: 14 },
-  body: { color: '#e2e8f0', fontSize: 14, lineHeight: 20 },
+  wrap: { gap: space.md },
+  pillsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  privacyCard: { backgroundColor: colors.inset },
+  groupCard: { gap: space.sm },
+  groupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  groupLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  groupLines: { gap: 4 },
+  nextChecks: { gap: 6, backgroundColor: colors.inset },
 });

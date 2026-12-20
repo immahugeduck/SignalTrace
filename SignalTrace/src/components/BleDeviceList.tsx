@@ -1,5 +1,13 @@
 import React from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { StyleSheet, Switch, Text, View } from 'react-native';
+import {
+  Card,
+  EmptyState,
+  ListRow,
+  SectionHeader,
+  SignalBars4,
+} from '@/components/ui/Primitives';
+import { colors, rssiColor, space, tnum, type } from '@/theme';
 import { BleDevice } from '@/types';
 
 interface BleDeviceListProps {
@@ -8,16 +16,7 @@ interface BleDeviceListProps {
   realtime: boolean;
   onToggleRealtime: (value: boolean) => void;
   onSelect: (address: string) => void;
-}
-
-function signalColor(rssi: number): string {
-  if (rssi >= -60) {
-    return '#4ade80';
-  }
-  if (rssi >= -75) {
-    return '#facc15';
-  }
-  return '#f87171';
+  onStartScan: () => void;
 }
 
 export function BleDeviceList({
@@ -26,116 +25,90 @@ export function BleDeviceList({
   realtime,
   onToggleRealtime,
   onSelect,
+  onStartScan,
 }: BleDeviceListProps): React.JSX.Element {
-  return (
-    <View style={styles.card}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Nearby devices ({devices.length})</Text>
-        <View style={styles.toggle}>
-          <Text style={styles.toggleLabel}>Real-time data</Text>
-          <Switch
-            value={realtime}
-            onValueChange={onToggleRealtime}
-            trackColor={{ true: '#2563eb', false: '#334155' }}
-            thumbColor="#f8fafc"
-            accessibilityLabel="Toggle real-time Bluetooth updates"
-          />
-        </View>
-      </View>
-
-      {devices.length === 0 ? (
-        <Text style={styles.empty}>
-          {isScanning
+  if (devices.length === 0) {
+    return (
+      <EmptyState
+        icon="bluetooth"
+        title={isScanning ? 'Scanning for Bluetooth devices' : 'No scan running'}
+        body={
+          isScanning
             ? 'Scanning… move around to discover nearby Bluetooth LE devices.'
-            : 'Tap Start Scan to discover nearby Bluetooth LE devices.'}
-        </Text>
-      ) : (
-        devices.map((device) => (
-          <Pressable
-            key={device.address}
-            style={styles.row}
-            onPress={() => onSelect(device.address)}
-            accessibilityRole="button"
-            accessibilityLabel={`Inspect ${device.name ?? device.address}`}
-          >
-            <View style={styles.rowMain}>
-              <Text style={styles.name}>{device.name ?? 'Unknown'}</Text>
-              <Text style={styles.address}>{device.address}</Text>
-            </View>
-            <View style={styles.rowMeta}>
-              <Text style={[styles.rssi, { color: signalColor(device.rssi) }]}>
-                {device.rssi} dBm
-              </Text>
-              <Text style={styles.distance}>≈ {device.distanceMeters} m</Text>
-            </View>
-          </Pressable>
-        ))
-      )}
-    </View>
+            : 'Tap Start Scan to discover nearby devices, inspect RSSI history, and launch the direction radar.'
+        }
+        actionLabel={isScanning ? undefined : 'Start Scan'}
+        onAction={isScanning ? undefined : onStartScan}
+      />
+    );
+  }
+
+  return (
+    <Card style={styles.card}>
+      <SectionHeader
+        title={`NEARBY DEVICES · ${devices.length}`}
+        right={
+          <View style={styles.toggle}>
+            <Text style={type.rowMeta}>Real-time</Text>
+            <Switch
+              value={realtime}
+              onValueChange={onToggleRealtime}
+              trackColor={{ true: colors.accentLine, false: colors.track }}
+              thumbColor={realtime ? colors.accent : colors.textSecondary}
+              accessibilityLabel="Toggle real-time Bluetooth updates"
+            />
+          </View>
+        }
+      />
+
+      <View>
+        {devices.map((device, index) => {
+          const color = rssiColor(device.rssi);
+          return (
+            <ListRow
+              key={device.address}
+              first={index === 0}
+              icon="bluetooth"
+              iconColor={color}
+              title={device.name ?? 'Unknown'}
+              meta={device.address}
+              onPress={() => onSelect(device.address)}
+              accessibilityLabel={`Inspect ${device.name ?? device.address}`}
+              rightSlot={
+                <View style={styles.rightCol}>
+                  <View style={styles.rssiRow}>
+                    <Text style={[type.kvValue, { color }]}>{device.rssi} dBm</Text>
+                    <SignalBars4 rssi={device.rssi} color={color} />
+                  </View>
+                  <Text style={[type.rowMeta, tnum]}>
+                    ≈ {Number.isFinite(device.distanceMeters) ? device.distanceMeters : '—'} m
+                  </Text>
+                </View>
+              }
+            />
+          );
+        })}
+      </View>
+    </Card>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: '#112030',
-    borderRadius: 16,
-    padding: 14,
-    gap: 6,
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  title: {
-    color: '#f3f4f6',
-    fontSize: 16,
-    fontWeight: '700',
+    gap: space.sm,
   },
   toggle: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
-  toggleLabel: {
-    color: '#94a3b8',
-    fontSize: 12,
-  },
-  empty: {
-    color: '#94a3b8',
-    paddingVertical: 12,
-  },
-  row: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 10,
-    borderTopWidth: 1,
-    borderColor: '#1f2937',
-  },
-  rowMain: {
-    flex: 1,
-    paddingRight: 12,
-  },
-  name: {
-    color: '#f3f4f6',
-    fontWeight: '600',
-  },
-  address: {
-    color: '#94a3b8',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  rowMeta: {
+  rightCol: {
     alignItems: 'flex-end',
+    gap: 3,
   },
-  rssi: {
-    fontWeight: '700',
-  },
-  distance: {
-    color: '#64748b',
-    fontSize: 11,
-    marginTop: 2,
+  rssiRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
 });

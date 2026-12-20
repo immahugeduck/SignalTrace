@@ -1,10 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Card,
+  KeyValueRow,
+  Pill,
+  SectionHeader,
+  StatTile,
+} from '@/components/ui/Primitives';
 import { deviceInfoModule } from '@/native/SignalTraceNative';
+import { colors, primitives, radius, space, tnum, type } from '@/theme';
 import { DeviceInfo } from '@/types';
 import { formatBytes } from '@/utils/format';
 
-export function DeviceScreen(): React.JSX.Element {
+interface DeviceScreenProps {
+  refreshToken?: number;
+}
+
+export function DeviceScreen({ refreshToken = 0 }: DeviceScreenProps): React.JSX.Element {
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -29,110 +41,181 @@ export function DeviceScreen(): React.JSX.Element {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshToken]);
 
-  const usedFraction =
-    info && info.totalStorageBytes > 0 ? info.usedStorageBytes / info.totalStorageBytes : 0;
-  const usedPct = Math.round(usedFraction * 100);
-  const barColor = usedPct >= 90 ? '#ef4444' : usedPct >= 75 ? '#f59e0b' : '#22c55e';
+  const storagePct =
+    info && info.totalStorageBytes > 0
+      ? Math.round((info.usedStorageBytes / info.totalStorageBytes) * 100)
+      : null;
+
+  const storageColor =
+    storagePct == null
+      ? colors.neutral
+      : storagePct >= 90
+        ? colors.bad
+        : storagePct >= 75
+          ? colors.warn
+          : colors.good;
+
+  const hasRam = info?.totalRamBytes != null && info?.availRamBytes != null && info.totalRamBytes > 0;
+  const ramUsedBytes = hasRam ? (info!.totalRamBytes! - info!.availRamBytes!) : null;
+  const ramPct =
+    hasRam && ramUsedBytes != null
+      ? Math.max(0, Math.min(100, Math.round((ramUsedBytes / info!.totalRamBytes!) * 100)))
+      : null;
+  const ramColor =
+    ramPct == null
+      ? colors.neutral
+      : ramPct >= 90
+        ? colors.bad
+        : ramPct >= 75
+          ? colors.warn
+          : colors.good;
 
   return (
-    <View style={styles.wrap}>
-      <Text style={styles.lede}>
-        Real hardware, OS, memory, and storage telemetry reported directly by Android.
-      </Text>
+    <ScrollView
+      style={primitives.screen}
+      contentContainerStyle={primitives.screenContent}
+      keyboardShouldPersistTaps="handled"
+    >
+      {loading && !info ? (
+        <Card style={styles.loadingCard}>
+          <ActivityIndicator size="small" color={colors.accent} />
+          <Text style={type.body}>Reading device info…</Text>
+        </Card>
+      ) : null}
 
       {error ? (
-        <Text style={styles.err} accessibilityRole="alert">
-          {error}
-        </Text>
+        <Card style={styles.cardGap}>
+          <SectionHeader title="DEVICE TELEMETRY" right={<Pill label="Unavailable" tone="neutral" />} />
+          <Text style={type.body}>{error}</Text>
+        </Card>
       ) : null}
 
       {info ? (
         <>
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Hardware &amp; OS</Text>
-            <Text style={styles.row}>Manufacturer: {info.manufacturer}</Text>
-            <Text style={styles.row}>Brand: {info.brand}</Text>
-            <Text style={styles.row}>Model: {info.model} ({info.device})</Text>
-            <Text style={styles.row}>
-              OS: {info.osName} {info.osVersion} (API {info.apiLevel})
-            </Text>
-            <Text style={styles.row}>Security Patch: {info.securityPatch}</Text>
-            <Text style={styles.row}>
-              Environment: {info.isPhysicalDevice ? 'Physical Device' : 'Emulator'}
-            </Text>
-            <Text style={styles.row}>
-              Airplane Mode: {info.isAirplaneMode ? 'Enabled' : 'Off'}
-            </Text>
-          </View>
+          {/* Identity Card */}
+          <Card hero style={styles.cardGap}>
+            <View style={primitives.rowBetween}>
+              <View style={styles.identityText}>
+                <Text style={type.title} numberOfLines={1}>
+                  {info.model || 'Unknown model'}
+                </Text>
+                <Text style={type.rowMeta} numberOfLines={1}>
+                  {info.manufacturer} · {info.brand}
+                </Text>
+              </View>
+              <Pill
+                label={info.isPhysicalDevice ? 'Physical device' : 'Emulator'}
+                tone={info.isPhysicalDevice ? 'good' : 'warn'}
+                dot
+              />
+            </View>
+          </Card>
 
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Internal Storage ({usedPct}% used)</Text>
+          {/* Hardware & OS */}
+          <Card style={styles.cardGap}>
+            <SectionHeader title="HARDWARE & OS" />
+            <View>
+              <KeyValueRow
+                first
+                label="OS"
+                value={`${info.osName} ${info.osVersion} (API ${info.apiLevel})`}
+              />
+              <KeyValueRow label="Security patch" value={info.securityPatch || '—'} mono />
+              <KeyValueRow label="Device code" value={info.device || '—'} mono />
+              <KeyValueRow
+                label="Airplane mode"
+                right={
+                  <Pill
+                    label={info.isAirplaneMode ? 'On' : 'Off'}
+                    tone={info.isAirplaneMode ? 'warn' : 'neutral'}
+                  />
+                }
+              />
+            </View>
+          </Card>
+
+          {/* Storage */}
+          <Card style={styles.cardGap}>
+            <SectionHeader
+              title="INTERNAL STORAGE"
+              right={
+                <Text style={[type.metric, { color: storageColor }]}>
+                  {storagePct != null ? `${storagePct}% used` : '—'}
+                </Text>
+              }
+            />
             <View style={styles.track}>
-              <View style={[styles.fill, { width: `${usedPct}%`, backgroundColor: barColor }]} />
+              <View
+                style={[
+                  styles.fill,
+                  { width: `${storagePct ?? 0}%`, backgroundColor: storageColor },
+                ]}
+              />
             </View>
-            <Text style={styles.row}>Used: {formatBytes(info.usedStorageBytes)}</Text>
-            <Text style={styles.row}>Free: {formatBytes(info.freeStorageBytes)}</Text>
-            <Text style={styles.row}>Total: {formatBytes(info.totalStorageBytes)}</Text>
-          </View>
+            <View style={styles.statsRow}>
+              <StatTile label="Used" value={formatBytes(info.usedStorageBytes)} />
+              <StatTile label="Free" value={formatBytes(info.freeStorageBytes)} />
+              <StatTile label="Total" value={formatBytes(info.totalStorageBytes)} />
+            </View>
+          </Card>
 
-          {info.totalRamBytes != null && info.availRamBytes != null ? (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Memory (RAM)</Text>
-              <Text style={styles.row}>Available: {formatBytes(info.availRamBytes)}</Text>
-              <Text style={styles.row}>Total: {formatBytes(info.totalRamBytes)}</Text>
-            </View>
+          {/* Memory */}
+          {hasRam ? (
+            <Card style={styles.cardGap}>
+              <SectionHeader
+                title="MEMORY (RAM)"
+                right={
+                  <Text style={[type.rowMeta, tnum]}>
+                    {formatBytes(info.availRamBytes!)} free of {formatBytes(info.totalRamBytes!)}
+                  </Text>
+                }
+              />
+              <View style={styles.track}>
+                <View
+                  style={[
+                    styles.fill,
+                    { width: `${ramPct ?? 0}%`, backgroundColor: ramColor },
+                  ]}
+                />
+              </View>
+              <View style={styles.statsRow}>
+                <StatTile label="Available" value={formatBytes(info.availRamBytes!)} />
+                <StatTile label="Total" value={formatBytes(info.totalRamBytes!)} />
+              </View>
+            </Card>
           ) : null}
         </>
-      ) : loading ? (
-        <View style={styles.loadingRow}>
-          <ActivityIndicator size="small" color="#38bdf8" />
-          <Text style={styles.lede}>Reading device info…</Text>
-        </View>
       ) : null}
-
-      <Pressable
-        style={[styles.btn, loading ? styles.btnDisabled : undefined]}
-        onPress={() => void load()}
-        disabled={loading}
-        accessibilityRole="button"
-      >
-        <Text style={styles.btnLabel}>{loading ? 'Refreshing…' : 'Refresh Device Info'}</Text>
-      </Pressable>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { gap: 12 },
-  lede: { color: '#94a3b8', fontSize: 13 },
-  err: { color: '#fca5a5', fontSize: 13 },
-  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
-  card: {
-    backgroundColor: '#0f1b2a',
-    borderRadius: 14,
-    padding: 14,
-    gap: 6,
-    borderWidth: 1,
-    borderColor: '#1e293b',
-  },
-  cardTitle: { color: '#f8fafc', fontSize: 16, fontWeight: '700', marginBottom: 4 },
-  row: { color: '#cbd5e1', fontSize: 13 },
-  track: {
-    height: 10,
-    backgroundColor: '#1e293b',
-    borderRadius: 999,
-    overflow: 'hidden',
-    marginVertical: 4,
-  },
-  fill: { height: 10 },
-  btn: {
-    backgroundColor: '#2563eb',
-    borderRadius: 10,
-    paddingVertical: 12,
+  cardGap: { gap: space.md },
+  loadingCard: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 12,
   },
-  btnDisabled: { opacity: 0.7 },
-  btnLabel: { color: '#f8fafc', fontWeight: '700' },
+  identityText: {
+    flex: 1,
+    gap: 2,
+    paddingRight: 10,
+  },
+  track: {
+    height: 8,
+    borderRadius: radius.pill,
+    backgroundColor: colors.track,
+    overflow: 'hidden',
+  },
+  fill: {
+    height: 8,
+    borderRadius: radius.pill,
+  },
+  statsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
 });

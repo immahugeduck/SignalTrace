@@ -1,6 +1,9 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { BearingEstimate } from '@/types';
+import { BleSignalChart } from '@/components/BleSignalChart';
+import { Pill, PillTone, StatTile } from '@/components/ui/Primitives';
+import { colors, rssiColor, space, tnum, type } from '@/theme';
+import { BearingEstimate, BleSignalSample } from '@/types';
 import { clamp } from '@/utils/math';
 
 interface BleRadarProps {
@@ -8,110 +11,241 @@ interface BleRadarProps {
   rssi?: number;
   heading: number;
   estimate: BearingEstimate;
+  history?: BleSignalSample[];
 }
 
-const SIZE = 260;
+const SIZE = 264;
 const CENTER = SIZE / 2;
-const RING_INSET = 18;
+const RING_INSET = 22;
 const RADIUS = CENTER - RING_INSET;
 const MAX_DISTANCE_M = 40;
+const TICKS = Array.from({ length: 36 }, (_, i) => i * 10);
 
-/** Polar (degrees clockwise from top) → absolute {left, top} for a dot. */
-function polarToOffset(angleDeg: number, radius: number, dotSize: number): { left: number; top: number } {
+/** Normalize angle to (-180, 180]. */
+function normalizeDelta(deg: number): number {
+  let a = ((deg + 180) % 360 + 360) % 360 - 180;
+  if (a <= -180) a += 360;
+  return a;
+}
+
+/** Polar (degrees clockwise from top) -> absolute {left, top} for a dot. */
+function polarToOffset(
+  angleDeg: number,
+  radiusPx: number,
+  dotSize: number,
+): { left: number; top: number } {
   const rad = (angleDeg * Math.PI) / 180;
-  const x = Math.sin(rad) * radius;
-  const y = -Math.cos(rad) * radius;
+  const x = Math.sin(rad) * radiusPx;
+  const y = -Math.cos(rad) * radiusPx;
   return { left: CENTER + x - dotSize / 2, top: CENTER + y - dotSize / 2 };
 }
 
+function rssiQuality(rssi?: number): { label: string; tone: PillTone } {
+  if (rssi == null) return { label: 'No signal', tone: 'neutral' };
+  if (rssi >= -60) return { label: 'Strong signal', tone: 'good' };
+  if (rssi >= -75) return { label: 'Fair signal', tone: 'warn' };
+  return { label: 'Weak signal', tone: 'bad' };
+}
+
 /**
- * AR-relative direction finder. The device blip is drawn at (bearing − heading)
- * so that rotating the phone to face the device brings the blip to the top;
- * distance drives how far from centre it sits. A north tick shows where
- * magnetic north is as you turn.
+ * AR-relative direction finder. The device blip is drawn at (bearing - heading)
+ * so rotating the phone to face the device brings the blip to the top.
  */
-export function BleRadar({ deviceLabel, rssi, heading, estimate }: BleRadarProps): React.JSX.Element {
-  const northOffset = polarToOffset(-heading, RADIUS, 14);
+export function BleRadar({
+  deviceLabel,
+  rssi,
+  heading,
+  estimate,
+  history = [],
+}: BleRadarProps): React.JSX.Element {
+  const northOffset = polarToOffset(-heading, RADIUS + 11, 16);
 
   const hasBearing = estimate.bearing != null;
-  const screenAngle = hasBearing ? (estimate.bearing as number) - heading : 0;
-  const distanceRadius = clamp(estimate.distanceMeters / MAX_DISTANCE_M, 0.12, 1) * RADIUS;
-  const blipOffset = polarToOffset(screenAngle, distanceRadius, 22);
+  const relativeAngle = hasBearing ? normalizeDelta((estimate.bearing as number) - heading) : 0;
+  const distanceRadius = clamp(estimate.distanceMeters / MAX_DISTANCE_M, 0.14, 1) * RADIUS;
+  const blipOffset = polarToOffset(relativeAngle, distanceRadius, 20);
+  const haloOffset = polarToOffset(relativeAngle, distanceRadius, 36);
+
+  const sig = rssiQuality(rssi);
+  const confPct = Math.round(estimate.confidence * 100);
+  const absRel = Math.round(Math.abs(relativeAngle));
+
+  const guidance = !hasBearing
+    ? 'Sampling data, please move your device slowly in a circle…'
+    : absRel <= 8
+      ? 'Facing the device — walk forward slowly'
+      : relativeAngle > 0
+        ? `Turn right ${absRel}° to face the device`
+        : `Turn left ${absRel}° to face the device`;
+
+  const relativeLabel = !hasBearing
+    ? '—'
+    : absRel <= 3
+      ? '0° ahead'
+      : relativeAngle > 0
+        ? `${absRel}° R`
+        : `${absRel}° L`;
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>{deviceLabel}</Text>
-      <Text style={styles.subtitle}>
-        {hasBearing ? 'Rotate toward the blip to home in' : 'Sampling data, please move your device…'}
-      </Text>
-
-      <View style={styles.radar}>
-        <View style={[styles.ring, styles.ringOuter]} />
-        <View style={[styles.ring, styles.ringMid]} />
-        <View style={[styles.ring, styles.ringInner]} />
-        <View style={styles.crosshairV} />
-        <View style={styles.crosshairH} />
-
-        {/* You (phone) at centre, front-of-phone points up. */}
-        <View style={styles.self} />
-
-        {/* North reference tick. */}
-        <View style={[styles.north, { left: northOffset.left, top: northOffset.top }]}>
-          <Text style={styles.northText}>N</Text>
-        </View>
-
-        {hasBearing ? (
-          <View
-            style={[
-              styles.blip,
-              { left: blipOffset.left, top: blipOffset.top, opacity: 0.4 + estimate.confidence * 0.6 },
-            ]}
-          />
-        ) : null}
+      <View style={styles.pillRow}>
+        <Pill label={sig.label} tone={sig.tone} dot />
+        <Pill
+          label={`Confidence ${confPct}%`}
+          tone={confPct >= 60 ? 'accent' : 'neutral'}
+        />
       </View>
 
-      <View style={styles.readouts}>
-        <View style={styles.readout}>
-          <Text style={styles.readoutValue}>{rssi != null ? `${rssi} dBm` : '—'}</Text>
-          <Text style={styles.readoutLabel}>Signal</Text>
+      <Text style={styles.guidance}>{guidance}</Text>
+
+      <View style={styles.radarWrap}>
+        <Text style={styles.frontLabel}>FRONT</Text>
+        <View style={styles.radar}>
+          {/* Concentric rings at 33 / 66 / 100% */}
+          <View style={[styles.ring, styles.ringOuter]} />
+          <View style={[styles.ring, styles.ringMid]} />
+          <View style={[styles.ring, styles.ringInner]} />
+          <View style={styles.crosshairV} />
+          <View style={styles.crosshairH} />
+
+          {/* 36 compass ticks every 10° */}
+          {TICKS.map((deg) => {
+            const major = deg % 90 === 0;
+            const len = major ? 8 : 4;
+            return (
+              <View
+                key={deg}
+                style={[
+                  styles.tickAnchor,
+                  {
+                    transform: [{ rotate: `${deg}deg` }, { translateY: -(RADIUS - len / 2) }],
+                  },
+                ]}
+              >
+                <View
+                  style={{
+                    width: major ? 2 : 1,
+                    height: len,
+                    backgroundColor: major ? colors.textMuted : colors.line,
+                  }}
+                />
+              </View>
+            );
+          })}
+
+          {/* Translucent bearing cone (+/-22°) & bearing line */}
+          {hasBearing ? (
+            <>
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.conePivot,
+                  { transform: [{ rotate: `${relativeAngle}deg` }] },
+                ]}
+              >
+                <View style={styles.coneTriangle} />
+                <View style={[styles.bearingLine, { height: distanceRadius }]} />
+              </View>
+
+              <View
+                style={[
+                  styles.blipHalo,
+                  {
+                    left: haloOffset.left,
+                    top: haloOffset.top,
+                    opacity: 0.25 + estimate.confidence * 0.45,
+                  },
+                ]}
+              />
+              <View
+                style={[
+                  styles.blip,
+                  {
+                    left: blipOffset.left,
+                    top: blipOffset.top,
+                    opacity: 0.45 + estimate.confidence * 0.55,
+                  },
+                ]}
+              />
+            </>
+          ) : null}
+
+          {/* Phone marker at center with front-facing caret */}
+          <View style={styles.selfCaret} />
+          <View style={styles.self} />
+
+          {/* Magnetic North tick */}
+          <View style={[styles.north, { left: northOffset.left, top: northOffset.top }]}>
+            <Text style={styles.northText}>N</Text>
+          </View>
         </View>
-        <View style={styles.readout}>
-          <Text style={styles.readoutValue}>{estimate.distanceMeters} m</Text>
-          <Text style={styles.readoutLabel}>Distance</Text>
-        </View>
-        <View style={styles.readout}>
-          <Text style={styles.readoutValue}>{Math.round(estimate.confidence * 100)}%</Text>
-          <Text style={styles.readoutLabel}>Confidence</Text>
-        </View>
+        <Text style={[type.rowMeta, tnum]}>
+          {deviceLabel} · rings 13 · 26 · 40 m
+        </Text>
       </View>
+
+      <View style={styles.statsRow}>
+        <StatTile
+          label="Signal"
+          value={rssi != null ? String(rssi) : '—'}
+          unit={rssi != null ? 'dBm' : undefined}
+          valueColor={rssi != null ? rssiColor(rssi) : undefined}
+        />
+        <StatTile
+          label="Distance est."
+          value={Number.isFinite(estimate.distanceMeters) ? String(estimate.distanceMeters) : '—'}
+          unit="m"
+        />
+        <StatTile label="Bearing" value={relativeLabel} />
+      </View>
+
+      {history.length > 0 ? (
+        <View style={styles.chartBlock}>
+          <Text style={type.sectionLabel}>SIGNAL HISTORY</Text>
+          <BleSignalChart history={history} window={40} compact />
+        </View>
+      ) : null}
     </View>
   );
 }
 
+const CONE_HALF_WIDTH = Math.round(Math.tan((22 * Math.PI) / 180) * RADIUS);
+
 const styles = StyleSheet.create({
   container: {
-    alignItems: 'center',
+    gap: space.md,
+  },
+  pillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
     gap: 8,
   },
-  title: {
-    color: '#f8fafc',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  subtitle: {
-    color: '#94a3b8',
-    fontSize: 13,
+  guidance: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '600',
     textAlign: 'center',
+  },
+  radarWrap: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  frontLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.5,
+    color: colors.accentText,
   },
   radar: {
     width: SIZE,
     height: SIZE,
-    marginVertical: 8,
+    position: 'relative',
   },
   ring: {
     position: 'absolute',
     borderWidth: 1,
-    borderColor: '#1f3345',
+    borderColor: colors.line,
     borderRadius: SIZE,
   },
   ringOuter: {
@@ -119,6 +253,7 @@ const styles = StyleSheet.create({
     top: RING_INSET,
     width: RADIUS * 2,
     height: RADIUS * 2,
+    backgroundColor: colors.inset,
   },
   ringMid: {
     left: CENTER - RADIUS * 0.66,
@@ -138,7 +273,8 @@ const styles = StyleSheet.create({
     top: RING_INSET,
     width: 1,
     height: RADIUS * 2,
-    backgroundColor: '#152534',
+    backgroundColor: colors.line,
+    opacity: 0.7,
   },
   crosshairH: {
     position: 'absolute',
@@ -146,7 +282,56 @@ const styles = StyleSheet.create({
     left: RING_INSET,
     height: 1,
     width: RADIUS * 2,
-    backgroundColor: '#152534',
+    backgroundColor: colors.line,
+    opacity: 0.7,
+  },
+  tickAnchor: {
+    position: 'absolute',
+    left: CENTER - 1,
+    top: CENTER - 4,
+    width: 2,
+    height: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  conePivot: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    width: SIZE,
+    height: SIZE,
+    alignItems: 'center',
+  },
+  coneTriangle: {
+    position: 'absolute',
+    top: RING_INSET,
+    width: 0,
+    height: 0,
+    borderLeftWidth: CONE_HALF_WIDTH,
+    borderRightWidth: CONE_HALF_WIDTH,
+    borderTopWidth: RADIUS,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderTopColor: 'rgba(140, 255, 64, 0.11)',
+  },
+  bearingLine: {
+    position: 'absolute',
+    bottom: CENTER,
+    width: 1.5,
+    backgroundColor: colors.accentLine,
+  },
+  selfCaret: {
+    position: 'absolute',
+    left: CENTER - 5,
+    top: CENTER - 13,
+    width: 0,
+    height: 0,
+    borderLeftWidth: 5,
+    borderRightWidth: 5,
+    borderBottomWidth: 7,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderBottomColor: colors.accent,
   },
   self: {
     position: 'absolute',
@@ -155,45 +340,45 @@ const styles = StyleSheet.create({
     width: 10,
     height: 10,
     borderRadius: 5,
-    backgroundColor: '#38bdf8',
+    backgroundColor: colors.text,
+    borderWidth: 2,
+    borderColor: colors.accent,
   },
   north: {
     position: 'absolute',
-    width: 14,
-    height: 14,
+    width: 16,
+    height: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
   northText: {
-    color: '#f87171',
+    color: colors.bad,
     fontWeight: '800',
     fontSize: 12,
+  },
+  blipHalo: {
+    position: 'absolute',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accentLine,
   },
   blip: {
     position: 'absolute',
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: '#22d3ee',
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: colors.accent,
     borderWidth: 2,
-    borderColor: '#cffafe',
+    borderColor: colors.bg,
   },
-  readouts: {
+  statsRow: {
     flexDirection: 'row',
-    justifyContent: 'space-around',
-    width: '100%',
+    gap: 8,
   },
-  readout: {
-    alignItems: 'center',
-  },
-  readoutValue: {
-    color: '#f8fafc',
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  readoutLabel: {
-    color: '#94a3b8',
-    fontSize: 12,
-    marginTop: 2,
+  chartBlock: {
+    gap: 6,
   },
 });
