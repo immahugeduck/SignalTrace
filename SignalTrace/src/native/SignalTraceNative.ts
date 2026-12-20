@@ -78,6 +78,13 @@ export interface DeviceInfoModule {
   getStorageItem(key: string): Promise<string | null>;
   setStorageItem(key: string, value: string): Promise<boolean>;
   removeStorageItem(key: string): Promise<boolean>;
+  openMobileNetworkSettings(): Promise<string>;
+  getLastKnownLocation(): Promise<{
+    latitude: number;
+    longitude: number;
+    accuracyMeters: number;
+    timestamp: number;
+  } | null>;
 }
 
 interface NativeModuleRegistry {

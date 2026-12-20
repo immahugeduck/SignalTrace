@@ -41,7 +41,7 @@ jobs:
       - name: Write build-time .env from GitHub Actions secrets
         working-directory: SignalTrace
         env:
-          OPENCELLID_API_KEY: ${{ secrets.OPENCELLID_API_KEY }}
+          OPENCELLID_API_KEY: ${{ secrets.OPENCELLID_API_KEY || secrets.OPEN_CELL_API_KEY }}
           WIGLE_API_TOKEN: ${{ secrets.WIGLE_API_TOKEN }}
         run: |
           {
@@ -53,7 +53,7 @@ jobs:
       - name: Build debug APK
         working-directory: SignalTrace/android
         env:
-          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY || secrets.GOOGLE_MAPS_API_KEY || secrets.GOOGLE_MAPS_API }}
         run: |
           chmod +x ./gradlew
           ./gradlew assembleDebug -PMAPS_API_KEY="${MAPS_API_KEY:-}" --no-daemon --stacktrace

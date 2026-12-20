@@ -1,12 +1,17 @@
 package com.signaltrace
 
 import android.app.ActivityManager
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.location.Location
+import android.location.LocationManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -131,6 +136,78 @@ class DeviceInfoModule(reactContext: ReactApplicationContext) :
             promise.resolve(true)
         } catch (error: Exception) {
             promise.reject("STORAGE_REMOVE_FAILED", error.message, error)
+        }
+    }
+
+
+    @ReactMethod
+    fun openMobileNetworkSettings(promise: Promise) {
+        val actions = listOf(
+            Settings.ACTION_NETWORK_OPERATOR_SETTINGS,
+            Settings.ACTION_DATA_ROAMING_SETTINGS,
+            Settings.ACTION_WIRELESS_SETTINGS,
+            Settings.ACTION_SETTINGS,
+        )
+        for (action in actions) {
+            try {
+                val intent = Intent(action)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactApplicationContext.startActivity(intent)
+                promise.resolve(action)
+                return
+            } catch (_: Exception) {
+                // Try the next, more generic settings screen.
+            }
+        }
+        promise.reject("SETTINGS_UNAVAILABLE", "No settings screen could be opened")
+    }
+
+    /**
+     * Returns the most recent cached device location (no new GPS fix is
+     * requested) so the local tower baseline can bucket observations by a
+     * coarse ~0.1 degree area. Resolves null when location permission is
+     * missing or no cached fix exists.
+     */
+    @ReactMethod
+    fun getLastKnownLocation(promise: Promise) {
+        try {
+            val context = reactApplicationContext
+            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!fine && !coarse) {
+                promise.resolve(null)
+                return
+            }
+            val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (manager == null) {
+                promise.resolve(null)
+                return
+            }
+            var best: Location? = null
+            for (provider in manager.getProviders(true)) {
+                val candidate = try {
+                    manager.getLastKnownLocation(provider)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                if (best == null || candidate.time > best.time) {
+                    best = candidate
+                }
+            }
+            if (best == null) {
+                promise.resolve(null)
+                return
+            }
+            val map = Arguments.createMap()
+            map.putDouble("latitude", best.latitude)
+            map.putDouble("longitude", best.longitude)
+            map.putDouble("accuracyMeters", best.accuracy.toDouble())
+            map.putDouble("timestamp", best.time.toDouble())
+            promise.resolve(map)
+        } catch (_: Exception) {
+            promise.resolve(null)
         }
     }
 

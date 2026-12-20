@@ -7,11 +7,19 @@ import {
   SpeedRun,
   TrafficAnomaly,
   WifiAccessPoint,
+  BaselineStats,
+  DetectionEvent,
 } from '@/types';
 import { summarizeSpeedRuns } from '@/services/speedHistory';
 
 export interface SanitizedBriefPayload {
-  schemaVersion: 2;
+  schemaVersion: 3;
+  detections: {
+    baselineKnownTowers: number;
+    baselineReadings: number;
+    totalEvents: number;
+    countsByKind: Record<string, number>;
+  };
   cells: {
     count: number;
     radios: string[];
@@ -59,6 +67,8 @@ export function sanitizeBriefInput(input: {
   ping: PingResult | null;
   findings: NetworkFinding[];
   speedRuns: SpeedRun[];
+  detectionEvents: DetectionEvent[];
+  baseline: BaselineStats;
 }): SanitizedBriefPayload {
   const securityCounts: Record<string, number> = {};
   const ssidCounts = new Map<string, number>();
@@ -75,7 +85,16 @@ export function sanitizeBriefInput(input: {
   const speedSummary = summarizeSpeedRuns(input.speedRuns);
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
+    detections: {
+      baselineKnownTowers: input.baseline.knownTowers,
+      baselineReadings: input.baseline.totalReadings,
+      totalEvents: input.detectionEvents.length,
+      countsByKind: input.detectionEvents.reduce<Record<string, number>>((acc, e) => {
+        acc[e.kind] = (acc[e.kind] ?? 0) + 1;
+        return acc;
+      }, {}),
+    },
     cells: {
       count: input.cells.length,
       radios: [...new Set(input.cells.map((c) => c.radioType))],
@@ -147,6 +166,12 @@ export function localBrief(payload: SanitizedBriefPayload): string {
     `Bluetooth: ${payload.bluetooth.deviceCount} advertisements (${payload.bluetooth.namedCount} named).`,
     `Traffic anomalies: ${payload.traffic.anomalyCount}.`,
     ...netLines,
+    `Local baseline: ${payload.detections.baselineKnownTowers} known tower(s) from ${payload.detections.baselineReadings} reading(s).`,
+    payload.detections.totalEvents
+      ? `Detection log: ${payload.detections.totalEvents} event(s) — ${Object.entries(payload.detections.countsByKind)
+          .map(([kind, n]) => `${kind.replace(/_/g, ' ')}: ${n}`)
+          .join(', ')}. These are leads, not proof.`
+      : 'Detection log: no new-tower, downgrade, handoff-latency, LAC/TAC, or signal-drop events.',
     'Next checks: Location On before Wi-Fi/cell scans; ignore one-off RSSI jumps; do not treat BLE names as identity.',
   ].join('\n');
 }

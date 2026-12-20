@@ -5,6 +5,7 @@ export type TowerLookupStatus = 'resolved' | 'not_found' | 'not_configured' | 'e
 export interface CellReading {
   timestamp: number;
   radioType: RadioType;
+  registered?: boolean;
   mcc?: number;
   mnc?: number;
   lac?: number;
@@ -245,4 +246,67 @@ export interface DeviceInfo {
   usedStorageBytes: number;
   totalRamBytes?: number;
   availRamBytes?: number;
+}
+
+export type DetectionEventKind =
+  | 'new_tower'
+  | 'downgrade'
+  | 'handoff_latency'
+  | 'lac_mismatch'
+  | 'signal_drop'
+  | 'service_loss';
+
+export type DetectionSeverity = 'info' | 'warning' | 'critical';
+
+export interface DetectionEvent {
+  id: string;
+  timestamp: number;
+  kind: DetectionEventKind;
+  severity: DetectionSeverity;
+  title: string;
+  detail: string;
+}
+
+export interface BaselineTowerEntry {
+  key: string;
+  mcc: number;
+  mnc: number;
+  area: string;
+  lac?: number;
+  cid: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  seenCount: number;
+}
+
+export interface BaselineGroup {
+  area: string;
+  mcc: number;
+  mnc: number;
+  seenCount: number;
+  lacs: Record<string, number>;
+}
+
+export interface TowerBaseline {
+  version: 1;
+  towers: Record<string, BaselineTowerEntry>;
+  groups: Record<string, BaselineGroup>;
+  totalReadings: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BaselineStats {
+  knownTowers: number;
+  groups: number;
+  totalReadings: number;
+  updatedAt?: number;
+}
+
+export interface BaselineAssessment {
+  area: string;
+  baselineReady: boolean;
+  newTower: boolean;
+  lacMismatch: boolean;
+  reasons: string[];
 }

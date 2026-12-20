@@ -27,6 +27,8 @@ export function BriefScreen(): React.JSX.Element {
       ping: netState.ping,
       findings: netState.findings,
       speedRuns: netState.speedRuns,
+      detectionEvents: useSignalStore.getState().events,
+      baseline: useSignalStore.getState().baseline,
     });
     const fallback = localBrief(payload);
     const base = appConfig.signalTraceApiBaseUrl.replace(/\/$/, '');

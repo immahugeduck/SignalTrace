@@ -34,6 +34,7 @@ function mapNativeReading(item: NativeCellReading): CellReading {
   return {
     timestamp: Date.now(),
     radioType: parseRadioType(item.radioType),
+    registered: item.registered,
     mcc: item.mcc,
     mnc: item.mnc,
     lac: item.lac,
