@@ -1,21 +1,62 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Button,
+  Card,
+  Collapsible,
+  KeyValueRow,
+  Pill,
+  PillTone,
+  SectionHeader,
+  StatTile,
+} from '@/components/ui/Primitives';
 import { dnsLookup, probeHost } from '@/services/netcheck';
 import { overallNetworkLevel } from '@/services/networkAssessment';
 import { summarizeSpeedRuns } from '@/services/speedHistory';
 import { useNetworkStore } from '@/store/useNetworkStore';
-import { DnsResult, ProbeResult, StatusLevel } from '@/types';
+import { colors, formatTime, primitives, radius, space, tnum, type } from '@/theme';
+import { DnsResult, ProbeResult, SpeedPhase, StatusLevel } from '@/types';
 
-function levelColor(level: StatusLevel): string {
+function levelTone(level: StatusLevel): PillTone {
   switch (level) {
     case 'secure':
-      return '#22c55e';
+      return 'good';
     case 'caution':
-      return '#f59e0b';
+      return 'warn';
     case 'risk':
-      return '#ef4444';
+      return 'bad';
     default:
-      return '#64748b';
+      return 'neutral';
+  }
+}
+
+function levelLabel(level: StatusLevel): string {
+  switch (level) {
+    case 'secure':
+      return 'Healthy';
+    case 'caution':
+      return 'Caution';
+    case 'risk':
+      return 'Risk';
+    default:
+      return 'Checking';
+  }
+}
+
+function phaseLabel(phase: SpeedPhase): string | null {
+  switch (phase) {
+    case 'latency':
+      return 'Measuring latency…';
+    case 'download':
+      return 'Measuring download throughput…';
+    case 'upload':
+      return 'Measuring upload throughput…';
+    case 'done':
+      return 'Test complete';
+    case 'error':
+      return 'Test failed';
+    default:
+      return null;
   }
 }
 
@@ -37,6 +78,7 @@ export function NetworkSpeedScreen(): React.JSX.Element {
     clearHistory,
   } = useNetworkStore();
 
+  const [dnsOpen, setDnsOpen] = useState(false);
   const [dnsHost, setDnsHost] = useState('cloudflare.com');
   const [dnsBusy, setDnsBusy] = useState(false);
   const [dnsResult, setDnsResult] = useState<DnsResult | null>(null);
@@ -58,11 +100,50 @@ export function NetworkSpeedScreen(): React.JSX.Element {
 
   const summary = summarizeSpeedRuns(speedRuns);
   const overall = overallNetworkLevel(findings);
+  const latestRun = speedRuns[0];
+
+  const displayDown =
+    speedProgress.downloadMbps != null
+      ? speedProgress.downloadMbps.toFixed(1)
+      : latestRun
+        ? latestRun.downloadMbps.toFixed(1)
+        : '—';
+
+  const displayUp =
+    speedProgress.uploadMbps != null
+      ? speedProgress.uploadMbps.toFixed(1)
+      : latestRun
+        ? latestRun.uploadMbps.toFixed(1)
+        : '—';
+
+  const displayPing =
+    speedProgress.latencyMs != null
+      ? String(speedProgress.latencyMs)
+      : ping?.latencyMs != null
+        ? String(ping.latencyMs)
+        : latestRun
+          ? String(latestRun.pingMs)
+          : '—';
+
+  const displayJitter =
+    speedProgress.jitterMs != null
+      ? String(speedProgress.jitterMs)
+      : ping?.jitterMs != null
+        ? String(ping.jitterMs)
+        : latestRun
+          ? String(latestRun.jitterMs)
+          : '—';
+
+  const gaugePct = isSpeedRunning
+    ? Math.max(4, Math.min(100, Math.round(speedProgress.fraction * 100)))
+    : displayDown !== '—'
+      ? Math.min(100, Math.max(8, Math.round((Number(displayDown) / 300) * 100)))
+      : 0;
+
+  const statusText = phaseLabel(speedProgress.phase);
 
   async function handleDns(): Promise<void> {
-    if (!dnsHost.trim()) {
-      return;
-    }
+    if (!dnsHost.trim()) return;
     setDnsBusy(true);
     setDnsError(null);
     try {
@@ -76,9 +157,7 @@ export function NetworkSpeedScreen(): React.JSX.Element {
   }
 
   async function handleProbe(): Promise<void> {
-    if (!probeTarget.trim()) {
-      return;
-    }
+    if (!probeTarget.trim()) return;
     setProbeBusy(true);
     try {
       const res = await probeHost(probeTarget);
@@ -89,305 +168,342 @@ export function NetworkSpeedScreen(): React.JSX.Element {
   }
 
   return (
-    <View style={styles.wrap}>
-      {/* Connection Health */}
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.cardTitle}>Connection Health</Text>
-          <View style={[styles.pill, { backgroundColor: levelColor(overall) }]}>
-            <Text style={styles.pillText}>{network.type.toUpperCase()}</Text>
-          </View>
-        </View>
-        <View style={styles.statsRow}>
-          <View style={styles.statBox}>
-            <Text style={styles.statVal}>{ping ? `${ping.latencyMs} ms` : '—'}</Text>
-            <Text style={styles.statLabel}>Ping</Text>
-          </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statVal}>{ping ? `${ping.jitterMs} ms` : '—'}</Text>
-            <Text style={styles.statLabel}>Jitter</Text>
-          </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statVal}>{network.isVpn ? 'ON' : 'OFF'}</Text>
-            <Text style={styles.statLabel}>VPN</Text>
-          </View>
-        </View>
-        {diagnosticsError ? (
-          <Text style={styles.err} accessibilityRole="alert">
-            {diagnosticsError}
+    <ScrollView
+      style={primitives.screen}
+      contentContainerStyle={primitives.screenContent}
+      keyboardShouldPersistTaps="handled"
+    >
+      {/* 1. Speed Hero */}
+      <Card hero style={styles.cardGap}>
+        <View style={primitives.rowBetween}>
+          <Text style={type.sectionLabel}>SPEED TEST · CLOUDFLARE</Text>
+          <Text style={[type.rowMeta, tnum]}>
+            {latestRun ? `Last run ${formatTime(latestRun.timestamp)}` : 'No run yet'}
           </Text>
-        ) : null}
-        {findings.map((f) => (
-          <View key={f.id} style={styles.findingRow}>
-            <View style={[styles.dot, { backgroundColor: levelColor(f.level) }]} />
-            <View style={styles.flex}>
-              <Text style={styles.findingTitle}>{f.title}</Text>
-              <Text style={styles.meta}>{f.detail}</Text>
-            </View>
-          </View>
-        ))}
-        <Pressable
-          style={styles.secondaryBtn}
-          onPress={() => void refreshDiagnostics()}
-          disabled={loadingDiagnostics}
-        >
-          <Text style={styles.btnText}>
-            {loadingDiagnostics ? 'Refreshing…' : 'Refresh Diagnostics'}
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Cloudflare Speed Test */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Cloudflare Speed Test</Text>
-        <Text style={styles.meta}>
-          Real throughput measured against speed.cloudflare.com (no simulated values).
-        </Text>
-        <View style={styles.statsRow}>
-          <View style={styles.statBox}>
-            <Text style={styles.statVal}>
-              {speedProgress.downloadMbps != null
-                ? `${speedProgress.downloadMbps.toFixed(1)}`
-                : '—'}
-            </Text>
-            <Text style={styles.statLabel}>Down (Mbps)</Text>
-          </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statVal}>
-              {speedProgress.uploadMbps != null ? `${speedProgress.uploadMbps.toFixed(1)}` : '—'}
-            </Text>
-            <Text style={styles.statLabel}>Up (Mbps)</Text>
-          </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statVal}>
-              {speedProgress.latencyMs != null ? `${speedProgress.latencyMs} ms` : '—'}
-            </Text>
-            <Text style={styles.statLabel}>Ping</Text>
-          </View>
         </View>
 
-        {isSpeedRunning ? (
-          <View style={styles.progressTrack}>
-            <View
-              style={[
-                styles.progressFill,
-                { width: `${Math.round(speedProgress.fraction * 100)}%` },
-              ]}
-            />
+        <View style={styles.speedHeroCenter}>
+          <View style={styles.speedValueRow}>
+            <Text style={type.display}>{displayDown}</Text>
+            <Text style={styles.speedUnit}>Mbps</Text>
+          </View>
+          <Text style={type.rowMeta}>
+            {statusText ?? 'Download throughput · speed.cloudflare.com'}
+          </Text>
+        </View>
+
+        <View style={styles.gaugeTrack}>
+          <View style={[styles.gaugeFill, { width: `${gaugePct}%` }]} />
+        </View>
+
+        <View style={styles.statsRow}>
+          <StatTile
+            label="Upload"
+            value={displayUp}
+            unit={displayUp !== '—' ? 'Mbps' : undefined}
+          />
+          <StatTile
+            label="Ping"
+            value={displayPing}
+            unit={displayPing !== '—' ? 'ms' : undefined}
+          />
+          <StatTile
+            label="Jitter"
+            value={displayJitter}
+            unit={displayJitter !== '—' ? 'ms' : undefined}
+          />
+        </View>
+
+        {speedProgress.error ? (
+          <View style={styles.errorBanner} accessibilityRole="alert">
+            <Text style={styles.errorText}>{speedProgress.error}</Text>
           </View>
         ) : null}
 
-        <Text style={styles.meta}>Phase: {speedProgress.phase}</Text>
-        {speedProgress.error ? <Text style={styles.err}>{speedProgress.error}</Text> : null}
-
-        <Pressable
-          style={isSpeedRunning ? styles.dangerBtn : styles.primaryBtn}
+        <Button
+          label={isSpeedRunning ? 'Cancel Test' : 'Run Speed Test'}
+          variant={isSpeedRunning ? 'danger' : 'primary'}
           onPress={isSpeedRunning ? cancelSpeedTest : () => void startSpeedTest()}
-        >
-          <Text style={styles.btnText}>
-            {isSpeedRunning ? 'Cancel Test' : 'Run Speed Test'}
-          </Text>
-        </Pressable>
-      </View>
+        />
+      </Card>
 
-      {/* Saved Speed History */}
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.cardTitle}>Speed History ({speedRuns.length})</Text>
-          {speedRuns.length > 0 ? (
-            <Pressable onPress={() => void clearHistory()}>
-              <Text style={styles.clearLink}>Clear</Text>
+      {/* 2. Connection Strip */}
+      <Card style={styles.cardGap}>
+        <SectionHeader
+          title="CONNECTION"
+          right={
+            <Pressable
+              onPress={() => setDnsOpen((v) => !v)}
+              hitSlop={8}
+              accessibilityRole="button"
+            >
+              <Text style={[type.pill, { color: colors.accentText }]}>DNS lookup ›</Text>
             </Pressable>
-          ) : null}
-        </View>
-        {summary ? (
-          <Text style={styles.meta}>
-            Avg: {summary.avgDownload} Mbps down · {summary.avgUpload} Mbps up · {summary.avgPing}{' '}
-            ms ping
-          </Text>
-        ) : (
-          <Text style={styles.meta}>No saved speed tests yet.</Text>
-        )}
-        {speedRuns.slice(0, 8).map((run) => (
-          <View key={run.id} style={styles.historyRow}>
-            <Text style={styles.findingTitle}>
-              {run.downloadMbps.toFixed(1)} ↓ / {run.uploadMbps.toFixed(1)} ↑ Mbps · {run.pingMs} ms
-            </Text>
-            <Text style={styles.meta}>
-              {new Date(run.timestamp).toLocaleString()} · {run.connectionType}
-              {run.isp ? ` · ${run.isp}` : ''}
-            </Text>
-          </View>
-        ))}
-      </View>
+          }
+        />
 
-      {/* Public IP / ISP / ASN */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Public IP & ISP (ipwho.is)</Text>
-        {publicIpError ? <Text style={styles.err}>{publicIpError}</Text> : null}
-        {publicIp ? (
-          <View style={styles.kvList}>
-            <Text style={styles.kv}>Public IP: {publicIp.ip} ({publicIp.type})</Text>
-            <Text style={styles.kv}>ISP: {publicIp.isp}</Text>
-            <Text style={styles.kv}>Org: {publicIp.org}</Text>
-            <Text style={styles.kv}>ASN: {publicIp.asn}</Text>
-            <Text style={styles.kv}>
-              Location: {publicIp.city}, {publicIp.region}, {publicIp.country}
-            </Text>
-            <Text style={styles.kv}>Timezone: {publicIp.timezone}</Text>
+        {publicIpError ? (
+          <View style={styles.errorBanner} accessibilityRole="alert">
+            <Text style={styles.errorText}>{publicIpError}</Text>
           </View>
-        ) : !publicIpError ? (
-          <Text style={styles.meta}>Loading public IP…</Text>
         ) : null}
-      </View>
 
-      {/* DNS Lookup */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>DNS Lookup (dns.google)</Text>
+        <View>
+          <KeyValueRow
+            first
+            label="Public IP"
+            value={publicIp ? `${publicIp.ip} (${publicIp.type})` : '—'}
+            mono
+          />
+          <KeyValueRow label="ISP" value={publicIp?.isp ?? '—'} />
+          {publicIp?.asn ? <KeyValueRow label="ASN" value={publicIp.asn} mono /> : null}
+          {publicIp?.city ? (
+            <KeyValueRow
+              label="Location"
+              value={`${publicIp.city}, ${publicIp.region}`}
+            />
+          ) : null}
+          <KeyValueRow
+            label="VPN"
+            right={
+              <Pill
+                label={network.isVpn ? 'Active' : 'Off'}
+                tone={network.isVpn ? 'accent' : 'neutral'}
+                dot={network.isVpn}
+              />
+            }
+          />
+        </View>
+      </Card>
+
+      {/* 3. Collapsible Diagnostics & Tools */}
+      <Collapsible
+        title="Connection health"
+        subtitle={`${findings.length} check${findings.length === 1 ? '' : 's'} · ${network.type.toUpperCase()}`}
+        pill={<Pill label={levelLabel(overall)} tone={levelTone(overall)} dot />}
+      >
+        {diagnosticsError ? (
+          <View style={styles.errorBanner} accessibilityRole="alert">
+            <Text style={styles.errorText}>{diagnosticsError}</Text>
+          </View>
+        ) : null}
+
+        {findings.length === 0 ? (
+          <Text style={type.body}>No diagnostics collected yet.</Text>
+        ) : (
+          <View style={styles.findingsList}>
+            {findings.map((f) => (
+              <View key={f.id} style={styles.findingRow}>
+                <Pill label={levelLabel(f.level)} tone={levelTone(f.level)} />
+                <View style={styles.flex}>
+                  <Text style={type.rowTitle}>{f.title}</Text>
+                  <Text style={type.body}>{f.detail}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+
+        <Button
+          label={loadingDiagnostics ? 'Refreshing…' : 'Refresh Diagnostics'}
+          variant="secondary"
+          loading={loadingDiagnostics}
+          onPress={() => void refreshDiagnostics()}
+        />
+      </Collapsible>
+
+      <Collapsible
+        title="DNS lookup"
+        subtitle={dnsResult ? `${dnsResult.host} · ${dnsResult.ms} ms` : 'Resolve A / AAAA via dns.google'}
+        open={dnsOpen}
+        onToggle={setDnsOpen}
+      >
         <TextInput
-          style={styles.input}
+          style={primitives.input}
           value={dnsHost}
           onChangeText={setDnsHost}
           placeholder="example.com"
-          placeholderTextColor="#64748b"
+          placeholderTextColor={colors.textMuted}
           autoCapitalize="none"
           autoCorrect={false}
         />
-        <Pressable style={styles.primaryBtn} onPress={() => void handleDns()} disabled={dnsBusy}>
-          <Text style={styles.btnText}>{dnsBusy ? 'Resolving…' : 'Resolve A / AAAA'}</Text>
-        </Pressable>
-        {dnsError ? <Text style={styles.err}>{dnsError}</Text> : null}
+        <Button
+          label={dnsBusy ? 'Resolving…' : 'Resolve A / AAAA'}
+          variant="secondary"
+          loading={dnsBusy}
+          onPress={() => void handleDns()}
+        />
+        {dnsError ? <Text style={styles.errorText}>{dnsError}</Text> : null}
         {dnsResult ? (
           <View style={styles.resultBox}>
-            <Text style={styles.meta}>
+            <Text style={[type.rowMeta, tnum]}>
               {dnsResult.host} · {dnsResult.ms} ms ·{' '}
               {dnsResult.resolved ? `${dnsResult.records.length} record(s)` : 'No records'}
             </Text>
             {dnsResult.records.map((rec, i) => (
-              <Text key={`${rec.type}-${rec.data}-${i}`} style={styles.mono}>
+              <Text key={`${rec.type}-${rec.data}-${i}`} style={type.mono}>
                 {rec.type}  {rec.data}  (TTL {rec.ttl}s)
               </Text>
             ))}
           </View>
         ) : null}
-      </View>
+      </Collapsible>
 
-      {/* Host Reachability */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Host Reachability Check</Text>
+      <Collapsible
+        title="Host reachability"
+        subtitle={
+          probeResult
+            ? `${probeResult.host} · ${probeResult.reachable ? 'Reachable' : 'Unreachable'}`
+            : `Target: ${probeTarget}`
+        }
+        pill={
+          probeResult ? (
+            <Pill
+              label={probeResult.reachable ? 'Up' : 'Down'}
+              tone={probeResult.reachable ? 'good' : 'bad'}
+            />
+          ) : undefined
+        }
+      >
         <TextInput
-          style={styles.input}
+          style={primitives.input}
           value={probeTarget}
           onChangeText={setProbeTarget}
           placeholder="google.com"
-          placeholderTextColor="#64748b"
+          placeholderTextColor={colors.textMuted}
           autoCapitalize="none"
           autoCorrect={false}
         />
-        <Pressable
-          style={styles.primaryBtn}
+        <Button
+          label={probeBusy ? 'Checking…' : 'Check Reachability'}
+          variant="secondary"
+          loading={probeBusy}
           onPress={() => void handleProbe()}
-          disabled={probeBusy}
-        >
-          <Text style={styles.btnText}>{probeBusy ? 'Checking…' : 'Check Reachability'}</Text>
-        </Pressable>
+        />
         {probeResult ? (
           <View style={styles.resultBox}>
-            <Text style={styles.findingTitle}>
+            <Text style={type.rowTitle}>
               {probeResult.host}: {probeResult.reachable ? 'Reachable' : 'Unreachable'}
             </Text>
-            <Text style={styles.meta}>
+            <Text style={[type.rowMeta, tnum]}>
               {probeResult.ms != null ? `${probeResult.ms} ms` : 'No timing'}
               {probeResult.status ? ` · HTTP ${probeResult.status}` : ''}
               {probeResult.error ? ` · ${probeResult.error}` : ''}
             </Text>
           </View>
         ) : null}
-      </View>
-    </View>
+      </Collapsible>
+
+      <Collapsible
+        title="Speed history"
+        subtitle={
+          summary
+            ? `${speedRuns.length} run${speedRuns.length === 1 ? '' : 's'} · avg ${summary.avgDownload} ↓ Mbps`
+            : 'No saved runs yet'
+        }
+      >
+        {speedRuns.length === 0 ? (
+          <Text style={type.body}>Run a speed test above to record throughput history on-device.</Text>
+        ) : (
+          <View style={styles.historyList}>
+            <SectionHeader
+              title={`SAVED RUNS (${speedRuns.length})`}
+              actionLabel="Clear"
+              actionTone="bad"
+              onAction={() => void clearHistory()}
+            />
+            {speedRuns.slice(0, 8).map((run, index) => (
+              <View
+                key={run.id}
+                style={[styles.historyRow, index === 0 ? styles.historyRowFirst : undefined]}
+              >
+                <Text style={[type.rowTitle, tnum]}>
+                  {run.downloadMbps.toFixed(1)} ↓ / {run.uploadMbps.toFixed(1)} ↑ Mbps ·{' '}
+                  {run.pingMs} ms
+                </Text>
+                <Text style={type.rowMeta}>
+                  {new Date(run.timestamp).toLocaleString()} · {run.connectionType}
+                  {run.isp ? ` · ${run.isp}` : ''}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </Collapsible>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { gap: 14 },
-  card: {
-    backgroundColor: '#0f1b2a',
-    borderRadius: 14,
-    padding: 14,
-    gap: 10,
-    borderWidth: 1,
-    borderColor: '#1e293b',
-  },
-  cardTitle: { color: '#f8fafc', fontSize: 16, fontWeight: '700' },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  pill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
-  pillText: { color: '#020617', fontWeight: '800', fontSize: 11 },
-  statsRow: { flexDirection: 'row', gap: 8 },
-  statBox: {
-    flex: 1,
-    backgroundColor: '#020617',
-    borderRadius: 10,
-    padding: 10,
+  cardGap: { gap: space.md },
+  speedHeroCenter: {
     alignItems: 'center',
+    gap: 4,
+    paddingVertical: 4,
   },
-  statVal: { color: '#f8fafc', fontSize: 16, fontWeight: '800' },
-  statLabel: { color: '#94a3b8', fontSize: 11, marginTop: 2 },
-  findingRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  dot: { width: 8, height: 8, borderRadius: 4, marginTop: 5 },
-  flex: { flex: 1 },
-  findingTitle: { color: '#e2e8f0', fontSize: 13, fontWeight: '600' },
-  meta: { color: '#94a3b8', fontSize: 12 },
-  err: { color: '#fca5a5', fontSize: 12 },
-  primaryBtn: {
-    backgroundColor: '#2563eb',
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: 'center',
+  speedValueRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
   },
-  secondaryBtn: {
-    backgroundColor: '#1e293b',
-    borderRadius: 10,
-    paddingVertical: 10,
-    alignItems: 'center',
+  speedUnit: {
+    color: colors.textSecondary,
+    fontSize: 16,
+    fontWeight: '700',
   },
-  dangerBtn: {
-    backgroundColor: '#b91c1c',
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: 'center',
-  },
-  btnText: { color: '#f8fafc', fontWeight: '700', fontSize: 13 },
-  progressTrack: {
+  gaugeTrack: {
     height: 8,
-    backgroundColor: '#1e293b',
-    borderRadius: 999,
+    borderRadius: radius.pill,
+    backgroundColor: colors.track,
     overflow: 'hidden',
   },
-  progressFill: { height: 8, backgroundColor: '#38bdf8' },
-  clearLink: { color: '#f87171', fontSize: 12, fontWeight: '700' },
-  historyRow: {
-    backgroundColor: '#020617',
-    borderRadius: 8,
-    padding: 8,
-    gap: 2,
+  gaugeFill: {
+    height: 8,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accent,
   },
-  kvList: { gap: 4 },
-  kv: { color: '#cbd5e1', fontSize: 13 },
-  input: {
-    backgroundColor: '#020617',
-    borderWidth: 1,
-    borderColor: '#334155',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: '#f8fafc',
-    fontSize: 14,
+  statsRow: {
+    flexDirection: 'row',
+    gap: 8,
   },
+  findingsList: {
+    gap: 10,
+  },
+  findingRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  flex: { flex: 1, gap: 2 },
   resultBox: {
-    backgroundColor: '#020617',
-    borderRadius: 10,
-    padding: 10,
+    backgroundColor: colors.inset,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    padding: 12,
     gap: 4,
   },
-  mono: { color: '#93c5fd', fontSize: 12, fontFamily: 'monospace' },
+  historyList: { gap: 8 },
+  historyRow: {
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    gap: 2,
+  },
+  historyRowFirst: {
+    borderTopWidth: 0,
+    paddingTop: 2,
+  },
+  errorBanner: {
+    backgroundColor: colors.badSoft,
+    borderWidth: 1,
+    borderColor: colors.badLine,
+    borderRadius: radius.md,
+    padding: 12,
+  },
+  errorText: {
+    color: colors.bad,
+    fontSize: 13,
+    lineHeight: 18,
+  },
 });

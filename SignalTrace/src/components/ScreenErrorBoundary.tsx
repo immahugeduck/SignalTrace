@@ -1,5 +1,7 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Button, Card } from '@/components/ui/Primitives';
+import { colors, type } from '@/theme';
 
 interface ScreenErrorBoundaryProps {
   screenName: string;
@@ -34,17 +36,17 @@ export class ScreenErrorBoundary extends React.Component<
   override render(): React.ReactNode {
     if (this.state.errorMessage) {
       return (
-        <View style={styles.card} accessibilityRole="alert">
-          <Text style={styles.title}>{this.props.screenName} ran into an error</Text>
-          <Text style={styles.detail}>{this.state.errorMessage}</Text>
-          <Pressable
-            style={styles.button}
-            onPress={this.handleReset}
-            accessibilityRole="button"
-            accessibilityLabel={`Retry ${this.props.screenName}`}
-          >
-            <Text style={styles.buttonLabel}>Retry</Text>
-          </Pressable>
+        <View style={styles.wrap} accessibilityRole="alert">
+          <Card style={styles.card}>
+            <Text style={styles.title}>{this.props.screenName} ran into an error</Text>
+            <Text style={styles.detail}>{this.state.errorMessage}</Text>
+            <Button
+              label="Retry"
+              variant="secondary"
+              onPress={this.handleReset}
+              accessibilityLabel={`Retry ${this.props.screenName}`}
+            />
+          </Card>
         </View>
       );
     }
@@ -53,21 +55,12 @@ export class ScreenErrorBoundary extends React.Component<
 }
 
 const styles = StyleSheet.create({
+  wrap: { padding: 16 },
   card: {
-    backgroundColor: '#1f1215',
-    borderRadius: 14,
-    padding: 16,
+    backgroundColor: colors.badSoft,
+    borderColor: colors.badLine,
     gap: 10,
-    borderWidth: 1,
-    borderColor: '#7f1d1d',
   },
-  title: { color: '#fee2e2', fontSize: 16, fontWeight: '700' },
-  detail: { color: '#fca5a5', fontSize: 13, lineHeight: 18 },
-  button: {
-    backgroundColor: '#2563eb',
-    borderRadius: 10,
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
-  buttonLabel: { color: '#f8fafc', fontWeight: '700' },
+  title: { ...type.rowTitle, color: colors.text },
+  detail: { ...type.body, color: colors.bad },
 });

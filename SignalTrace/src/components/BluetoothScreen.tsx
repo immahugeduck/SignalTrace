@@ -1,18 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Linking,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BleDeviceDetail } from '@/components/BleDeviceDetail';
 import { BleDeviceList } from '@/components/BleDeviceList';
 import { BleRadar } from '@/components/BleRadar';
+import { Button, Card, EmptyState, Pill, SectionHeader, Sheet } from '@/components/ui/Primitives';
 import { ensureBluetoothPermissions } from '@/services/permissions';
 import { useBleStore } from '@/store/useBleStore';
+import { colors, primitives, radius, space, type } from '@/theme';
 
 export function BluetoothScreen(): React.JSX.Element {
   const devices = useBleStore((state) => state.devices);
@@ -70,206 +64,118 @@ export function BluetoothScreen(): React.JSX.Element {
   const isSampling = Boolean(selected && samplingAddress === selected.address);
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.lead}>
-        Live Bluetooth tracking — nearby devices, signal history, RSSI distance, and a
-        direction-finding radar.
-      </Text>
-
-      <View style={styles.controls}>
-        <Pressable
-          style={[styles.button, isScanning ? styles.buttonMuted : styles.buttonPrimary]}
+    <ScrollView
+      style={primitives.screen}
+      contentContainerStyle={primitives.screenContent}
+      keyboardShouldPersistTaps="handled"
+    >
+      {supported ? (
+        <Button
+          label={isScanning ? 'Stop Scan' : 'Start Scan'}
+          variant={isScanning ? 'secondary' : 'primary'}
           onPress={() => void handleToggleScan()}
-          accessibilityRole="button"
           accessibilityLabel={isScanning ? 'Stop Bluetooth scan' : 'Start Bluetooth scan'}
-        >
-          <Text style={styles.buttonLabel}>{isScanning ? 'Stop Scan' : 'Start Scan'}</Text>
-        </Pressable>
-      </View>
+        />
+      ) : (
+        <Card style={styles.cardGap}>
+          <SectionHeader
+            title="BLUETOOTH RADIO"
+            right={<Pill label="Unavailable" tone="neutral" />}
+          />
+          <Text style={type.body}>
+            Bluetooth scanning is not available. Ensure the native build includes the BLE module
+            and that Bluetooth is enabled.
+          </Text>
+        </Card>
+      )}
 
       {permissionError ? (
-        <View style={styles.permissionBanner} accessibilityRole="alert">
-          <Text style={styles.errorText}>{permissionError}</Text>
-          <Pressable
-            style={[styles.button, styles.buttonMuted]}
-            onPress={() => void Linking.openSettings()}
-            accessibilityRole="button"
-          >
-            <Text style={styles.buttonLabel}>Open App Settings</Text>
-          </Pressable>
+        <EmptyState
+          icon="lock"
+          tone="bad"
+          title="Bluetooth permission needed"
+          body={permissionError}
+          actionLabel="Open App Settings"
+          onAction={() => void Linking.openSettings()}
+        />
+      ) : null}
+
+      {lastError ? (
+        <View style={styles.errorBanner} accessibilityRole="alert">
+          <Text style={styles.errorText}>{lastError}</Text>
         </View>
       ) : null}
 
-      {!supported ? (
-        <View style={styles.notice}>
-          <Text style={styles.noticeText}>
-            Bluetooth scanning isn&apos;t available. Ensure the native build includes the BLE
-            module and that Bluetooth is on.
-          </Text>
-        </View>
+      {supported ? (
+        <BleDeviceList
+          devices={devices}
+          isScanning={isScanning}
+          realtime={realtime}
+          onToggleRealtime={setRealtime}
+          onSelect={selectDevice}
+          onStartScan={() => void handleToggleScan()}
+        />
       ) : null}
 
-      {lastError ? <Text style={styles.errorText}>{lastError}</Text> : null}
-
-      <BleDeviceList
-        devices={devices}
-        isScanning={isScanning}
-        realtime={realtime}
-        onToggleRealtime={setRealtime}
-        onSelect={selectDevice}
-      />
-
-      <Modal
+      <Sheet
         visible={Boolean(selected)}
-        animationType="slide"
-        transparent
-        onRequestClose={() => void handleCloseDetail()}
+        title={selected?.name ?? selected?.address ?? 'Device'}
+        subtitle={
+          selected
+            ? isSampling
+              ? 'Direction-finding radar'
+              : `MAC ${selected.address}`
+            : undefined
+        }
+        onClose={() => void handleCloseDetail()}
+        footer={
+          isSampling ? (
+            <Button
+              label="Stop Finding"
+              variant="secondary"
+              onPress={() => void stopBearingSampling()}
+            />
+          ) : (
+            <Button
+              label="Find Direction"
+              variant="primary"
+              onPress={() => selected && void startBearingSampling(selected.address)}
+            />
+          )
+        }
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.sheet}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle} numberOfLines={1}>
-                {selected?.name ?? selected?.address ?? 'Device'}
-              </Text>
-              <Pressable
-                onPress={() => void handleCloseDetail()}
-                hitSlop={12}
-                accessibilityRole="button"
-                accessibilityLabel="Close device details"
-              >
-                <Text style={styles.close}>✕</Text>
-              </Pressable>
-            </View>
-
-            <ScrollView contentContainerStyle={styles.sheetBody}>
-              {selected ? (
-                isSampling ? (
-                  <BleRadar
-                    deviceLabel={selected.name ?? selected.address}
-                    rssi={selected.rssi}
-                    heading={heading}
-                    estimate={bearingEstimate}
-                  />
-                ) : (
-                  <BleDeviceDetail device={selected} />
-                )
-              ) : null}
-            </ScrollView>
-
-            <View style={styles.sheetActions}>
-              {isSampling ? (
-                <Pressable
-                  style={[styles.button, styles.buttonMuted, styles.flex]}
-                  onPress={() => void stopBearingSampling()}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.buttonLabel}>Stop Finding</Text>
-                </Pressable>
-              ) : (
-                <Pressable
-                  style={[styles.button, styles.buttonPrimary, styles.flex]}
-                  onPress={() => selected && void startBearingSampling(selected.address)}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.buttonLabel}>Find Direction</Text>
-                </Pressable>
-              )}
-            </View>
-          </View>
-        </View>
-      </Modal>
-    </View>
+        {selected ? (
+          isSampling ? (
+            <BleRadar
+              deviceLabel={selected.name ?? selected.address}
+              rssi={selected.rssi}
+              heading={heading}
+              estimate={bearingEstimate}
+              history={selected.history}
+            />
+          ) : (
+            <BleDeviceDetail device={selected} />
+          )
+        ) : null}
+      </Sheet>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    gap: 14,
+  cardGap: {
+    gap: space.sm,
   },
-  lead: {
-    color: '#94a3b8',
-    fontSize: 13,
-  },
-  controls: {
-    flexDirection: 'row',
-  },
-  flex: {
-    flex: 1,
-  },
-  button: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  buttonPrimary: {
-    backgroundColor: '#2563eb',
-  },
-  buttonMuted: {
-    backgroundColor: '#334155',
-  },
-  buttonLabel: {
-    color: '#f8fafc',
-    fontWeight: '700',
-  },
-  permissionBanner: {
-    backgroundColor: '#1f1215',
-    borderRadius: 12,
-    padding: 12,
-    gap: 8,
+  errorBanner: {
+    backgroundColor: colors.badSoft,
     borderWidth: 1,
-    borderColor: '#7f1d1d',
-  },
-  notice: {
-    backgroundColor: '#7c2d12',
-    borderRadius: 12,
+    borderColor: colors.badLine,
+    borderRadius: radius.md,
     padding: 12,
-  },
-  noticeText: {
-    color: '#fed7aa',
   },
   errorText: {
-    color: '#fca5a5',
+    color: colors.bad,
     fontSize: 13,
-  },
-  modalBackdrop: {
-    flex: 1,
-    justifyContent: 'flex-end',
-    backgroundColor: 'rgba(2, 6, 23, 0.6)',
-  },
-  sheet: {
-    backgroundColor: '#0f1b2a',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 20,
-    maxHeight: '88%',
-  },
-  sheetHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  sheetTitle: {
-    color: '#f8fafc',
-    fontSize: 16,
-    fontWeight: '700',
-    flex: 1,
-    paddingRight: 12,
-  },
-  close: {
-    color: '#60a5fa',
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  sheetBody: {
-    paddingBottom: 12,
-  },
-  sheetActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 8,
+    lineHeight: 18,
   },
 });

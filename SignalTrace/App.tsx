@@ -1,105 +1,173 @@
 import React, { useState } from 'react';
+import { Pressable, StatusBar, StyleSheet, View } from 'react-native';
 import {
-  Pressable,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+  SafeAreaProvider,
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { BluetoothScreen } from '@/components/BluetoothScreen';
-import { BriefScreen } from '@/components/BriefScreen';
+import { BriefSheet } from '@/components/BriefScreen';
 import { CellularScreen } from '@/components/CellularScreen';
 import { DeviceScreen } from '@/components/DeviceScreen';
 import { NetworkSpeedScreen } from '@/components/NetworkSpeedScreen';
 import { ScreenErrorBoundary } from '@/components/ScreenErrorBoundary';
+import { Icon } from '@/components/ui/Icons';
+import { AppBar, BottomTabBar, Pill, PillTone, TabDefinition } from '@/components/ui/Primitives';
 import { WifiScreen } from '@/components/WifiScreen';
+import { overallNetworkLevel } from '@/services/networkAssessment';
+import { useBleStore } from '@/store/useBleStore';
+import { useNetworkStore } from '@/store/useNetworkStore';
+import { useSignalStore } from '@/store/useSignalStore';
+import { useWifiStore } from '@/store/useWifiStore';
+import { colors } from '@/theme';
 
-type Tab = 'cellular' | 'wifi' | 'bluetooth' | 'network' | 'device' | 'brief';
+type Tab = 'cellular' | 'wifi' | 'bluetooth' | 'network' | 'device';
 
-const TABS: { key: Tab; label: string }[] = [
-  { key: 'cellular', label: 'Cellular' },
-  { key: 'wifi', label: 'Wi-Fi' },
-  { key: 'bluetooth', label: 'BLE' },
-  { key: 'network', label: 'Network' },
-  { key: 'device', label: 'Device' },
-  { key: 'brief', label: 'Brief' },
+const TABS: TabDefinition<Tab>[] = [
+  { key: 'cellular', label: 'Cellular', icon: 'cellular' },
+  { key: 'wifi', label: 'Wi-Fi', icon: 'wifi' },
+  { key: 'bluetooth', label: 'Bluetooth', icon: 'bluetooth' },
+  { key: 'network', label: 'Network', icon: 'network' },
+  { key: 'device', label: 'Device', icon: 'device' },
 ];
 
-export default function App(): React.JSX.Element {
+function AppShell(): React.JSX.Element {
+  const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('cellular');
-  const activeLabel = TABS.find((t) => t.key === tab)?.label ?? 'Screen';
+  const [briefOpen, setBriefOpen] = useState(false);
+  const [deviceRefreshToken, setDeviceRefreshToken] = useState(0);
+
+  const cellScanning = useSignalStore((s) => s.isScanning);
+  const downgradeActive = useSignalStore((s) => s.downgradeActive);
+  const wifiScanning = useWifiStore((s) => s.scanning);
+  const wifiCount = useWifiStore((s) => s.accessPoints.length);
+  const bleScanning = useBleStore((s) => s.isScanning);
+  const bleCount = useBleStore((s) => s.devices.length);
+  const networkType = useNetworkStore((s) => s.network.type);
+  const findings = useNetworkStore((s) => s.findings);
+
+  const activeLabel = TABS.find((t) => t.key === tab)?.label ?? 'Cellular';
+
+  function renderStatusPill(): React.ReactNode {
+    switch (tab) {
+      case 'cellular':
+        if (downgradeActive) {
+          return <Pill label="2G Alert" tone="bad" dot />;
+        }
+        return (
+          <Pill
+            label={cellScanning ? 'LIVE' : 'Idle'}
+            tone={cellScanning ? 'accent' : 'neutral'}
+            pulsing={cellScanning}
+          />
+        );
+      case 'wifi':
+        return (
+          <Pill
+            label={wifiScanning ? 'Scanning' : `${wifiCount} APs`}
+            tone={wifiScanning ? 'accent' : 'neutral'}
+            pulsing={wifiScanning}
+          />
+        );
+      case 'bluetooth':
+        return (
+          <Pill
+            label={bleScanning ? 'Scanning' : `${bleCount} found`}
+            tone={bleScanning ? 'accent' : 'neutral'}
+            pulsing={bleScanning}
+          />
+        );
+      case 'network': {
+        const lvl = overallNetworkLevel(findings);
+        const tone: PillTone =
+          lvl === 'secure' ? 'good' : lvl === 'caution' ? 'warn' : lvl === 'risk' ? 'bad' : 'neutral';
+        const suffix =
+          lvl === 'secure' ? 'Healthy' : lvl === 'caution' ? 'Caution' : lvl === 'risk' ? 'Risk' : '—';
+        return (
+          <Pill
+            label={`${networkType.toUpperCase()} · ${suffix}`}
+            tone={tone}
+            dot={lvl !== 'unknown'}
+          />
+        );
+      }
+      case 'device':
+      default:
+        return null;
+    }
+  }
+
+  const deviceRefreshAction =
+    tab === 'device' ? (
+      <Pressable
+        style={styles.iconActionBtn}
+        onPress={() => setDeviceRefreshToken((n) => n + 1)}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel="Refresh device info"
+      >
+        <Icon name="refresh" color={colors.accentText} size={18} />
+      </Pressable>
+    ) : undefined;
 
   return (
+    <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
+      <StatusBar barStyle="light-content" backgroundColor={colors.bg} />
+
+      <AppBar
+        screenTitle={activeLabel}
+        statusPill={renderStatusPill()}
+        extraAction={deviceRefreshAction}
+        onOpenBrief={() => setBriefOpen(true)}
+      />
+
+      <View style={styles.body}>
+        <ScreenErrorBoundary screenName={activeLabel}>
+          {tab === 'cellular' ? <CellularScreen /> : null}
+          {tab === 'wifi' ? <WifiScreen /> : null}
+          {tab === 'bluetooth' ? <BluetoothScreen /> : null}
+          {tab === 'network' ? <NetworkSpeedScreen /> : null}
+          {tab === 'device' ? <DeviceScreen refreshToken={deviceRefreshToken} /> : null}
+        </ScreenErrorBoundary>
+      </View>
+
+      <BottomTabBar
+        tabs={TABS}
+        active={tab}
+        onSelect={setTab}
+        bottomInset={insets.bottom}
+      />
+
+      <BriefSheet visible={briefOpen} onClose={() => setBriefOpen(false)} />
+    </SafeAreaView>
+  );
+}
+
+export default function App(): React.JSX.Element {
+  return (
     <SafeAreaProvider>
-      <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
-        <StatusBar barStyle="light-content" backgroundColor="#020617" />
-        <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-          <Text style={styles.heading} accessibilityRole="header">
-            SignalTrace
-          </Text>
-          <Text style={styles.subtitle}>
-            Android RF, Wi-Fi, BLE, traffic, speed, and device analyzer
-          </Text>
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.tabs}
-            accessibilityRole="tablist"
-          >
-            {TABS.map((item) => {
-              const active = tab === item.key;
-              return (
-                <Pressable
-                  key={item.key}
-                  style={[styles.tab, active ? styles.tabActive : styles.tabInactive]}
-                  onPress={() => setTab(item.key)}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
-                  accessibilityLabel={`${item.label} tab`}
-                >
-                  <Text style={[styles.tabLabel, active ? styles.tabLabelActive : undefined]}>
-                    {item.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-
-          <View style={styles.body}>
-            <ScreenErrorBoundary screenName={activeLabel}>
-              {tab === 'cellular' ? <CellularScreen /> : null}
-              {tab === 'wifi' ? <WifiScreen /> : null}
-              {tab === 'bluetooth' ? <BluetoothScreen /> : null}
-              {tab === 'network' ? <NetworkSpeedScreen /> : null}
-              {tab === 'device' ? <DeviceScreen /> : null}
-              {tab === 'brief' ? <BriefScreen /> : null}
-            </ScreenErrorBoundary>
-          </View>
-        </ScrollView>
-      </SafeAreaView>
+      <AppShell />
     </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#020617' },
-  container: { padding: 16, paddingBottom: 32, gap: 14 },
-  heading: { fontSize: 30, fontWeight: '800', color: '#f8fafc' },
-  subtitle: { color: '#94a3b8', fontSize: 14 },
-  tabs: {
-    flexDirection: 'row',
-    backgroundColor: '#0f1b2a',
-    borderRadius: 12,
-    padding: 4,
-    gap: 4,
+  safe: {
+    flex: 1,
+    backgroundColor: colors.bg,
   },
-  tab: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 9, alignItems: 'center' },
-  tabActive: { backgroundColor: '#2563eb' },
-  tabInactive: { backgroundColor: 'transparent' },
-  tabLabel: { color: '#94a3b8', fontWeight: '700', fontSize: 12 },
-  tabLabelActive: { color: '#f8fafc' },
-  body: { flex: 1 },
+  body: {
+    flex: 1,
+    backgroundColor: colors.bg,
+  },
+  iconActionBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });
