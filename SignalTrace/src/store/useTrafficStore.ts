@@ -28,6 +28,7 @@ interface TrafficStoreState {
 }
 
 let monitorTimer: ReturnType<typeof setInterval> | undefined;
+let sampleInFlight = false;
 
 export const useTrafficStore = create<TrafficStoreState>((set, get) => {
   let previousSample: TrafficSample | undefined;
@@ -44,6 +45,10 @@ export const useTrafficStore = create<TrafficStoreState>((set, get) => {
   }
 
   async function sampleOnce(): Promise<void> {
+    if (sampleInFlight) {
+      return;
+    }
+    sampleInFlight = true;
     try {
       const current = await sampleDeviceTraffic();
       if (!current) {
@@ -81,6 +86,8 @@ export const useTrafficStore = create<TrafficStoreState>((set, get) => {
       const message =
         error instanceof Error ? error.message : 'Failed to sample network traffic.';
       set({ lastError: message });
+    } finally {
+      sampleInFlight = false;
     }
   }
 
@@ -96,13 +103,25 @@ export const useTrafficStore = create<TrafficStoreState>((set, get) => {
       if (get().isMonitoring) {
         return;
       }
-      set({ isMonitoring: true });
-      set({ usageAccessGranted: await hasUsageAccess() });
+      set({ isMonitoring: true, lastError: undefined });
+      const granted = await hasUsageAccess();
+      if (!get().isMonitoring) {
+        return;
+      }
+      set({ usageAccessGranted: granted });
       previousSample = undefined;
       baseline = undefined;
       windowStart = Date.now();
       await sampleOnce();
-      monitorTimer = setInterval(sampleOnce, SAMPLE_INTERVAL_MS);
+      if (!get().isMonitoring) {
+        return;
+      }
+      if (monitorTimer) {
+        clearInterval(monitorTimer);
+      }
+      monitorTimer = setInterval(() => {
+        void sampleOnce();
+      }, SAMPLE_INTERVAL_MS);
     },
     stopMonitoring: () => {
       if (monitorTimer) {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { DataAnomalyList } from '@/components/DataAnomalyList';
 import { DataUsageCard } from '@/components/DataUsageCard';
 import { SignalSummaryCard } from '@/components/SignalSummaryCard';
@@ -37,19 +37,47 @@ export function CellularScreen(): React.JSX.Element {
   const anomalies = useTrafficStore((state) => state.anomalies);
   const startMonitoring = useTrafficStore((state) => state.startMonitoring);
   const stopMonitoring = useTrafficStore((state) => state.stopMonitoring);
+  const refreshUsageAccess = useTrafficStore((state) => state.refreshUsageAccess);
   const openUsageAccessSettings = useTrafficStore((state) => state.openUsageAccessSettings);
   const trafficError = useTrafficStore((state) => state.lastError);
 
   const [settingsError, setSettingsError] = useState<string | null>(null);
-  const latest = useMemo(() => snapshots.at(-1), [snapshots]);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+
+  // Prefer the most recent registered serving cell over trailing neighbor cells.
+  const latest = useMemo(() => {
+    for (let i = snapshots.length - 1; i >= 0; i--) {
+      if (snapshots[i].reading.registered === true) {
+        return snapshots[i];
+      }
+    }
+    return snapshots.at(-1);
+  }, [snapshots]);
 
   useEffect(() => {
     void loadPersisted();
-  }, [loadPersisted]);
+    void refreshUsageAccess();
+  }, [loadPersisted, refreshUsageAccess]);
+
+  // Refresh Usage Access state when returning from Android Settings.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void refreshUsageAccess();
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [refreshUsageAccess]);
 
   async function handleStartScan(): Promise<void> {
+    setPermissionError(null);
     const granted = await ensureAndroidSignalPermissions();
     if (!granted) {
+      setPermissionError(
+        'Location and Phone State permissions are required to read real cellular towers. Grant them in App Settings and try again.',
+      );
       return;
     }
     await Promise.all([startScan(), startMonitoring()]);
@@ -87,14 +115,18 @@ export function CellularScreen(): React.JSX.Element {
   return (
     <View style={styles.container}>
       {downgradeActive ? (
-        <View style={styles.alertBanner}>
+        <View style={styles.alertBanner} accessibilityRole="alert">
           <Text style={styles.alertTitle}>Downgraded to 2G/3G after 5G/LTE</Text>
           <Text style={styles.alertText}>
             Your phone is on an older radio generation after using 5G/LTE. This can be normal
             coverage, but forced downgrades are also used by interceptors. Turning off "Allow 2G"
             in Mobile network settings blocks 2G downgrades.
           </Text>
-          <Pressable style={styles.alertButton} onPress={() => void openMobileSettings()}>
+          <Pressable
+            style={styles.alertButton}
+            onPress={() => void openMobileSettings()}
+            accessibilityRole="button"
+          >
             <Text style={styles.buttonLabel}>Open Mobile Network Settings</Text>
           </Pressable>
         </View>
@@ -114,10 +146,25 @@ export function CellularScreen(): React.JSX.Element {
         <Pressable
           style={[styles.button, isScanning ? styles.buttonMuted : styles.buttonPrimary]}
           onPress={isScanning ? handleStopScan : handleStartScan}
+          accessibilityRole="button"
+          accessibilityLabel={isScanning ? 'Stop cellular scan' : 'Start cellular scan'}
         >
           <Text style={styles.buttonLabel}>{isScanning ? 'Stop Scan' : 'Start Scan'}</Text>
         </Pressable>
       </View>
+
+      {permissionError ? (
+        <View style={styles.permissionBanner} accessibilityRole="alert">
+          <Text style={styles.errorText}>{permissionError}</Text>
+          <Pressable
+            style={styles.buttonMutedSmall}
+            onPress={() => void Linking.openSettings()}
+            accessibilityRole="button"
+          >
+            <Text style={styles.buttonLabel}>Open App Settings</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       {!hasTowerApisConfigured ? (
         <View style={styles.notice}>
@@ -141,7 +188,11 @@ export function CellularScreen(): React.JSX.Element {
           Android 12+ lets you turn off "Allow 2G" per SIM (Mobile network / SIMs settings; the
           exact menu name varies by phone). SignalTrace flags any drop from 5G/LTE to 2G or 3G.
         </Text>
-        <Pressable style={styles.buttonPrimarySmall} onPress={() => void openMobileSettings()}>
+        <Pressable
+          style={styles.buttonPrimarySmall}
+          onPress={() => void openMobileSettings()}
+          accessibilityRole="button"
+        >
           <Text style={styles.buttonLabel}>Open Mobile Network Settings</Text>
         </Pressable>
         {settingsError ? <Text style={styles.errorText}>{settingsError}</Text> : null}
@@ -162,7 +213,11 @@ export function CellularScreen(): React.JSX.Element {
         {baseline.updatedAt ? (
           <Text style={styles.meta}>Last updated {new Date(baseline.updatedAt).toLocaleString()}</Text>
         ) : null}
-        <Pressable style={styles.buttonMutedSmall} onPress={confirmResetBaseline}>
+        <Pressable
+          style={styles.buttonMutedSmall}
+          onPress={confirmResetBaseline}
+          accessibilityRole="button"
+        >
           <Text style={styles.buttonLabel}>Reset Baseline</Text>
         </Pressable>
       </View>
@@ -172,7 +227,7 @@ export function CellularScreen(): React.JSX.Element {
         <View style={styles.rowBetween}>
           <Text style={styles.cardTitle}>Detection Event Log ({events.length})</Text>
           {events.length > 0 ? (
-            <Pressable onPress={() => void clearEvents()}>
+            <Pressable onPress={() => void clearEvents()} accessibilityRole="button">
               <Text style={styles.clearLink}>Clear</Text>
             </Pressable>
           ) : null}
@@ -223,6 +278,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   buttonLabel: { color: '#f8fafc', fontWeight: '700' },
+  permissionBanner: {
+    backgroundColor: '#1f1215',
+    borderRadius: 12,
+    padding: 12,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#7f1d1d',
+  },
   notice: { backgroundColor: '#7c2d12', borderRadius: 12, padding: 12 },
   noticeText: { color: '#fed7aa' },
   apiText: { color: '#93c5fd', fontSize: 12 },

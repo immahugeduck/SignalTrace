@@ -4,6 +4,7 @@ import { BleDevice } from '@/types';
 
 interface BleDeviceListProps {
   devices: BleDevice[];
+  isScanning: boolean;
   realtime: boolean;
   onToggleRealtime: (value: boolean) => void;
   onSelect: (address: string) => void;
@@ -21,6 +22,7 @@ function signalColor(rssi: number): string {
 
 export function BleDeviceList({
   devices,
+  isScanning,
   realtime,
   onToggleRealtime,
   onSelect,
@@ -36,18 +38,25 @@ export function BleDeviceList({
             onValueChange={onToggleRealtime}
             trackColor={{ true: '#2563eb', false: '#334155' }}
             thumbColor="#f8fafc"
+            accessibilityLabel="Toggle real-time Bluetooth updates"
           />
         </View>
       </View>
 
       {devices.length === 0 ? (
-        <Text style={styles.empty}>Scanning… move around to discover nearby devices.</Text>
+        <Text style={styles.empty}>
+          {isScanning
+            ? 'Scanning… move around to discover nearby Bluetooth LE devices.'
+            : 'Tap Start Scan to discover nearby Bluetooth LE devices.'}
+        </Text>
       ) : (
         devices.map((device) => (
           <Pressable
             key={device.address}
             style={styles.row}
             onPress={() => onSelect(device.address)}
+            accessibilityRole="button"
+            accessibilityLabel={`Inspect ${device.name ?? device.address}`}
           >
             <View style={styles.rowMain}>
               <Text style={styles.name}>{device.name ?? 'Unknown'}</Text>

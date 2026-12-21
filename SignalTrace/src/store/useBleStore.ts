@@ -52,6 +52,18 @@ let deviceSub: EmitterSubscription | undefined;
 let failSub: EmitterSubscription | undefined;
 let headingSub: EmitterSubscription | undefined;
 let pruneTimer: ReturnType<typeof setInterval> | undefined;
+let startingScan = false;
+
+function cleanupScanResources(): void {
+  deviceSub?.remove();
+  failSub?.remove();
+  deviceSub = undefined;
+  failSub = undefined;
+  if (pruneTimer) {
+    clearInterval(pruneTimer);
+    pruneTimer = undefined;
+  }
+}
 
 export const useBleStore = create<BleStoreState>((set, get) => {
   function onDevice(raw: NativeBleDevice): void {
@@ -91,7 +103,7 @@ export const useBleStore = create<BleStoreState>((set, get) => {
     bearingEstimate: EMPTY_ESTIMATE,
 
     startScan: async () => {
-      if (get().isScanning) {
+      if (get().isScanning || startingScan) {
         return;
       }
       if (!bleScannerModule) {
@@ -99,6 +111,7 @@ export const useBleStore = create<BleStoreState>((set, get) => {
         return;
       }
 
+      startingScan = true;
       try {
         const supported = await bleScannerModule.isSupported();
         if (!supported) {
@@ -106,10 +119,15 @@ export const useBleStore = create<BleStoreState>((set, get) => {
           return;
         }
 
+        cleanupScanResources();
         const emitter = createBleEmitter();
         deviceSub = emitter?.addListener(BLE_DEVICE_EVENT, onDevice);
         failSub = emitter?.addListener(BLE_SCAN_FAILED_EVENT, (payload: { errorCode: number }) => {
-          set({ lastError: `Bluetooth scan failed (code ${payload.errorCode}).` });
+          cleanupScanResources();
+          set({
+            isScanning: false,
+            lastError: `Bluetooth scan failed (code ${payload.errorCode}).`,
+          });
         });
 
         await bleScannerModule.startScan();
@@ -119,20 +137,16 @@ export const useBleStore = create<BleStoreState>((set, get) => {
           set((s) => ({ devices: pruneStale(s.devices, Date.now(), STALE_MS) }));
         }, PRUNE_INTERVAL_MS);
       } catch (error) {
+        cleanupScanResources();
         const message = error instanceof Error ? error.message : 'Failed to start Bluetooth scan.';
-        set({ lastError: message });
+        set({ isScanning: false, lastError: message });
+      } finally {
+        startingScan = false;
       }
     },
 
     stopScan: async () => {
-      deviceSub?.remove();
-      failSub?.remove();
-      deviceSub = undefined;
-      failSub = undefined;
-      if (pruneTimer) {
-        clearInterval(pruneTimer);
-        pruneTimer = undefined;
-      }
+      cleanupScanResources();
       await get().stopBearingSampling();
       try {
         await bleScannerModule?.stopScan();
@@ -147,6 +161,8 @@ export const useBleStore = create<BleStoreState>((set, get) => {
     selectDevice: (address?: string) => set({ selectedAddress: address }),
 
     startBearingSampling: async (address: string) => {
+      headingSub?.remove();
+      headingSub = undefined;
       set({
         samplingAddress: address,
         bearingSamples: [],
@@ -160,6 +176,8 @@ export const useBleStore = create<BleStoreState>((set, get) => {
         try {
           await orientationModule.start();
         } catch {
+          headingSub?.remove();
+          headingSub = undefined;
           // Heading sensor is optional; the radar still shows signal/distance.
         }
       }

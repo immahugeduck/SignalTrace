@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.telephony.CellInfo
 import android.telephony.CellInfoCdma
 import android.telephony.CellInfoGsm
@@ -18,7 +20,9 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Exposes visible cell towers (serving + neighboring) from Android's
@@ -45,22 +49,72 @@ class CellScannerModule(reactContext: ReactApplicationContext) :
             return
         }
 
-        try {
-            val result = Arguments.createArray()
-            val cellInfoList: List<CellInfo> = telephonyManager.allCellInfo ?: emptyList()
-            val neighborCount = cellInfoList.count { !it.isRegistered }
-
-            for (info in cellInfoList) {
-                val map = mapCellInfo(info) ?: continue
-                map.putInt("neighboringCellCount", neighborCount)
-                result.pushMap(map)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val settled = AtomicBoolean(false)
+            val handler = Handler(Looper.getMainLooper())
+            val timeoutRunnable = Runnable {
+                if (!settled.compareAndSet(false, true)) return@Runnable
+                promise.resolve(encodeCellInfoList(safeAllCellInfo(telephonyManager)))
             }
-            promise.resolve(result)
+            try {
+                handler.postDelayed(timeoutRunnable, CELL_UPDATE_TIMEOUT_MS)
+                telephonyManager.requestCellInfoUpdate(
+                    context.mainExecutor,
+                    object : TelephonyManager.CellInfoCallback() {
+                        override fun onCellInfo(cellInfo: MutableList<CellInfo>) {
+                            if (!settled.compareAndSet(false, true)) return
+                            handler.removeCallbacks(timeoutRunnable)
+                            val list = if (cellInfo.isNotEmpty()) {
+                                cellInfo
+                            } else {
+                                safeAllCellInfo(telephonyManager)
+                            }
+                            promise.resolve(encodeCellInfoList(list))
+                        }
+
+                        override fun onError(errorCode: Int, detail: Throwable?) {
+                            if (!settled.compareAndSet(false, true)) return
+                            handler.removeCallbacks(timeoutRunnable)
+                            promise.resolve(encodeCellInfoList(safeAllCellInfo(telephonyManager)))
+                        }
+                    },
+                )
+                return
+            } catch (_: SecurityException) {
+                handler.removeCallbacks(timeoutRunnable)
+                if (!settled.compareAndSet(false, true)) return
+            } catch (_: Exception) {
+                handler.removeCallbacks(timeoutRunnable)
+                if (!settled.compareAndSet(false, true)) return
+            }
+        }
+
+        try {
+            promise.resolve(encodeCellInfoList(safeAllCellInfo(telephonyManager)))
         } catch (error: SecurityException) {
             promise.reject("PERMISSION_DENIED", error.message, error)
         } catch (error: Exception) {
             promise.reject("SCAN_FAILED", error.message, error)
         }
+    }
+
+    private fun safeAllCellInfo(telephonyManager: TelephonyManager): List<CellInfo> =
+        try {
+            telephonyManager.allCellInfo ?: emptyList()
+        } catch (_: SecurityException) {
+            emptyList()
+        }
+
+    private fun encodeCellInfoList(cellInfoList: List<CellInfo>): WritableArray {
+        val result = Arguments.createArray()
+        val neighborCount = cellInfoList.count { !it.isRegistered }
+
+        for (info in cellInfoList) {
+            val map = mapCellInfo(info) ?: continue
+            map.putInt("neighboringCellCount", neighborCount)
+            result.pushMap(map)
+        }
+        return result
     }
 
     private fun mapCellInfo(info: CellInfo): WritableMap? {
@@ -110,6 +164,10 @@ class CellScannerModule(reactContext: ReactApplicationContext) :
 
             is CellInfoCdma -> {
                 map.putString("radioType", "CDMA")
+                val id = info.cellIdentity
+                putIfValid(map, "mnc", id.systemId)
+                putIfValid(map, "lac", id.networkId)
+                putIfValid(map, "cid", id.basestationId)
                 putIfValid(map, "rssi", info.cellSignalStrength.dbm)
             }
 
@@ -132,6 +190,7 @@ class CellScannerModule(reactContext: ReactApplicationContext) :
                         putIfValid(map, "rsrp", signal.ssRsrp)
                         putIfValid(map, "rsrq", signal.ssRsrq)
                         putIfValid(map, "sinr", signal.ssSinr)
+                        putIfValid(map, "rssi", signal.dbm)
                     }
                 } else {
                     return null
@@ -154,5 +213,6 @@ class CellScannerModule(reactContext: ReactApplicationContext) :
 
     companion object {
         const val NAME = "SignalTraceCellScanner"
+        private const val CELL_UPDATE_TIMEOUT_MS = 2_500L
     }
 }

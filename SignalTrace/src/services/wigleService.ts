@@ -1,6 +1,8 @@
 import { appConfig } from '@/config';
 import { CellReading, TowerLookupResult } from '@/types';
 
+const REQUEST_TIMEOUT_MS = 8000;
+
 interface WigleResult {
   lat?: number;
   trilat?: number;
@@ -62,12 +64,12 @@ export async function fetchTowerFromWigle(
     return { status: 'not_configured' };
   }
 
-  if (!reading.mcc || !reading.mnc || !reading.cid) {
+  if (reading.mcc == null || reading.mnc == null || reading.cid == null) {
     return { status: 'error', error: 'Incomplete cell identity' };
   }
 
   const lac = reading.lac ?? reading.tac;
-  if (!lac) {
+  if (lac == null) {
     return { status: 'error', error: 'Missing LAC/TAC' };
   }
 
@@ -83,6 +85,9 @@ export async function fetchTowerFromWigle(
     resultsPerPage: '1',
   });
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
   try {
     const response = await fetch(
       `https://api.wigle.net/api/v2/cell/search?${params.toString()}`,
@@ -91,6 +96,7 @@ export async function fetchTowerFromWigle(
           Authorization: authHeader,
           Accept: 'application/json',
         },
+        signal: controller.signal,
       },
     );
 
@@ -128,9 +134,16 @@ export async function fetchTowerFromWigle(
       },
     };
   } catch (err) {
+    const timedOut = controller.signal.aborted;
     return {
       status: 'error',
-      error: err instanceof Error ? err.message : 'WiGLE request failed',
+      error: timedOut
+        ? 'WiGLE request timed out'
+        : err instanceof Error
+          ? err.message
+          : 'WiGLE request failed',
     };
+  } finally {
+    clearTimeout(timer);
   }
 }

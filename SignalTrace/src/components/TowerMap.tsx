@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import MapView, { Marker } from 'react-native-maps';
 import { deviceInfoModule } from '@/native/SignalTraceNative';
-import { ScanSnapshot } from '@/types';
+import { ScanSnapshot, TowerRecord } from '@/types';
 
 interface TowerMapProps {
   snapshots: ScanSnapshot[];
+}
+
+function towerKey(tower: TowerRecord): string {
+  return `${tower.mcc ?? 'x'}-${tower.mnc ?? 'x'}-${tower.lac ?? 'x'}-${tower.cid ?? 'x'}-${tower.latitude.toFixed(4)},${tower.longitude.toFixed(4)}`;
 }
 
 export function TowerMap({ snapshots }: TowerMapProps): React.JSX.Element {
@@ -34,9 +38,16 @@ export function TowerMap({ snapshots }: TowerMapProps): React.JSX.Element {
     };
   }, []);
 
-  const points = snapshots
-    .map((item) => item.tower)
-    .filter((tower): tower is NonNullable<typeof tower> => Boolean(tower));
+  // Deduplicate towers by identity/coords so repeated 5s scans don't stack hundreds of markers.
+  const points = useMemo(() => {
+    const map = new Map<string, TowerRecord>();
+    for (const item of snapshots) {
+      if (item.tower) {
+        map.set(towerKey(item.tower), item.tower);
+      }
+    }
+    return Array.from(map.values());
+  }, [snapshots]);
 
   if (mapsKeyConfigured === false) {
     return (
@@ -47,8 +58,8 @@ export function TowerMap({ snapshots }: TowerMapProps): React.JSX.Element {
         </Text>
         {points.length > 0 ? (
           <View style={styles.coordList}>
-            {points.slice(-5).map((tower, index) => (
-              <Text key={`${tower.cid}-${index}`} style={styles.coordText}>
+            {points.slice(-5).map((tower) => (
+              <Text key={towerKey(tower)} style={styles.coordText}>
                 CID {tower.cid ?? 'Unknown'} ({tower.source}): {tower.latitude.toFixed(5)},{' '}
                 {tower.longitude.toFixed(5)}
               </Text>
@@ -77,21 +88,21 @@ export function TowerMap({ snapshots }: TowerMapProps): React.JSX.Element {
     );
   }
 
-  const first = points[0];
+  const latestTower = points[points.length - 1];
   return (
     <View style={styles.wrapper}>
       <MapView
         style={styles.map}
         initialRegion={{
-          latitude: first.latitude,
-          longitude: first.longitude,
-          latitudeDelta: 0.2,
-          longitudeDelta: 0.2,
+          latitude: latestTower.latitude,
+          longitude: latestTower.longitude,
+          latitudeDelta: 0.12,
+          longitudeDelta: 0.12,
         }}
       >
-        {points.map((tower, index) => (
+        {points.map((tower) => (
           <Marker
-            key={`${tower.cid}-${index}`}
+            key={towerKey(tower)}
             coordinate={{ latitude: tower.latitude, longitude: tower.longitude }}
             title={`CID ${tower.cid ?? 'Unknown'}`}
             description={`${tower.source} | confidence ${Math.round(tower.confidence * 100)}%`}

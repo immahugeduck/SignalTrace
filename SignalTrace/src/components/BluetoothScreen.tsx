@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Linking,
   Modal,
   Pressable,
   ScrollView,
@@ -31,6 +32,8 @@ export function BluetoothScreen(): React.JSX.Element {
   const startBearingSampling = useBleStore((state) => state.startBearingSampling);
   const stopBearingSampling = useBleStore((state) => state.stopBearingSampling);
 
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+
   const selected = useMemo(
     () => devices.find((device) => device.address === selectedAddress),
     [devices, selectedAddress],
@@ -48,8 +51,12 @@ export function BluetoothScreen(): React.JSX.Element {
       await stopScan();
       return;
     }
+    setPermissionError(null);
     const granted = await ensureBluetoothPermissions();
     if (!granted) {
+      setPermissionError(
+        'Nearby Bluetooth permission is required to scan for BLE devices. Grant it in App Settings and try again.',
+      );
       return;
     }
     await startScan();
@@ -72,11 +79,26 @@ export function BluetoothScreen(): React.JSX.Element {
       <View style={styles.controls}>
         <Pressable
           style={[styles.button, isScanning ? styles.buttonMuted : styles.buttonPrimary]}
-          onPress={handleToggleScan}
+          onPress={() => void handleToggleScan()}
+          accessibilityRole="button"
+          accessibilityLabel={isScanning ? 'Stop Bluetooth scan' : 'Start Bluetooth scan'}
         >
           <Text style={styles.buttonLabel}>{isScanning ? 'Stop Scan' : 'Start Scan'}</Text>
         </Pressable>
       </View>
+
+      {permissionError ? (
+        <View style={styles.permissionBanner} accessibilityRole="alert">
+          <Text style={styles.errorText}>{permissionError}</Text>
+          <Pressable
+            style={[styles.button, styles.buttonMuted]}
+            onPress={() => void Linking.openSettings()}
+            accessibilityRole="button"
+          >
+            <Text style={styles.buttonLabel}>Open App Settings</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       {!supported ? (
         <View style={styles.notice}>
@@ -91,6 +113,7 @@ export function BluetoothScreen(): React.JSX.Element {
 
       <BleDeviceList
         devices={devices}
+        isScanning={isScanning}
         realtime={realtime}
         onToggleRealtime={setRealtime}
         onSelect={selectDevice}
@@ -100,7 +123,7 @@ export function BluetoothScreen(): React.JSX.Element {
         visible={Boolean(selected)}
         animationType="slide"
         transparent
-        onRequestClose={handleCloseDetail}
+        onRequestClose={() => void handleCloseDetail()}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.sheet}>
@@ -108,7 +131,12 @@ export function BluetoothScreen(): React.JSX.Element {
               <Text style={styles.sheetTitle} numberOfLines={1}>
                 {selected?.name ?? selected?.address ?? 'Device'}
               </Text>
-              <Pressable onPress={handleCloseDetail} hitSlop={12}>
+              <Pressable
+                onPress={() => void handleCloseDetail()}
+                hitSlop={12}
+                accessibilityRole="button"
+                accessibilityLabel="Close device details"
+              >
                 <Text style={styles.close}>✕</Text>
               </Pressable>
             </View>
@@ -133,6 +161,7 @@ export function BluetoothScreen(): React.JSX.Element {
                 <Pressable
                   style={[styles.button, styles.buttonMuted, styles.flex]}
                   onPress={() => void stopBearingSampling()}
+                  accessibilityRole="button"
                 >
                   <Text style={styles.buttonLabel}>Stop Finding</Text>
                 </Pressable>
@@ -140,6 +169,7 @@ export function BluetoothScreen(): React.JSX.Element {
                 <Pressable
                   style={[styles.button, styles.buttonPrimary, styles.flex]}
                   onPress={() => selected && void startBearingSampling(selected.address)}
+                  accessibilityRole="button"
                 >
                   <Text style={styles.buttonLabel}>Find Direction</Text>
                 </Pressable>
@@ -181,6 +211,14 @@ const styles = StyleSheet.create({
   buttonLabel: {
     color: '#f8fafc',
     fontWeight: '700',
+  },
+  permissionBanner: {
+    backgroundColor: '#1f1215',
+    borderRadius: 12,
+    padding: 12,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#7f1d1d',
   },
   notice: {
     backgroundColor: '#7c2d12',
