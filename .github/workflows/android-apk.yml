@@ -38,28 +38,37 @@ jobs:
         working-directory: SignalTrace
         run: npx tsc --noEmit
 
-      - name: Write build-time .env from GitHub Actions secrets
+      # SECURITY: this repository is public, and the APK built here is uploaded as a
+      # workflow artifact and published to the public "signaltrace-latest" pre-release.
+      # Anything compiled into an APK can be extracted by anyone who downloads it, so
+      # OPENCELLID_API_KEY, WIGLE_API_TOKEN and MAPS_API_KEY are deliberately NOT read
+      # from GitHub Actions secrets here. The keys are left empty.
+      #
+      # To build an APK with your keys, build locally (see SignalTrace/README.md), or
+      # make this repository private first before re-enabling key injection in CI.
+      - name: Write build-time .env without API keys
         working-directory: SignalTrace
-        env:
-          OPENCELLID_API_KEY: ${{ secrets.OPENCELLID_API_KEY || secrets.OPEN_CELL_API_KEY }}
-          WIGLE_API_TOKEN: ${{ secrets.WIGLE_API_TOKEN }}
         run: |
           {
-            printf 'OPENCELLID_API_KEY=%s\n' "${OPENCELLID_API_KEY:-}"
-            printf 'WIGLE_API_TOKEN=%s\n' "${WIGLE_API_TOKEN:-}"
+            printf 'OPENCELLID_API_KEY=\n'
+            printf 'WIGLE_API_TOKEN=\n'
             printf 'SIGNALTRACE_API_BASE_URL=\n'
           } > .env
 
       - name: Build debug APK
         working-directory: SignalTrace/android
         env:
-          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY || secrets.GOOGLE_MAPS_API_KEY || secrets.GOOGLE_MAPS_API }}
+          # Gradle falls back to these environment variables when .env / -P are empty,
+          # so force them empty for the public build.
+          OPENCELLID_API_KEY: ""
+          WIGLE_API_TOKEN: ""
+          MAPS_API_KEY: ""
         run: |
           chmod +x ./gradlew
           # Maven Central occasionally answers 429 (Too Many Requests) on cold runners.
           # Retry the same build up to 3 times with backoff; real compile errors still fail the job.
           for attempt in 1 2 3; do
-            if ./gradlew assembleDebug -PMAPS_API_KEY="${MAPS_API_KEY:-}" --no-daemon --stacktrace 2>&1 | tee gradle-build.log; then
+            if ./gradlew assembleDebug -PMAPS_API_KEY="" --no-daemon --stacktrace 2>&1 | tee gradle-build.log; then
               exit 0
             fi
             if ! grep -qE "Received status code (429|5[0-9][0-9]) from server|Could not GET 'https://repo\.maven\.apache\.org|Read timed out|Connection reset" gradle-build.log; then
@@ -70,6 +79,51 @@ jobs:
             sleep $((attempt * 30))
           done
           exit 1
+
+      # Guard: fail the public build if any API key ended up compiled into the APK.
+      # Only lengths are printed, never the values.
+      - name: Verify no API keys are baked into the APK
+        working-directory: SignalTrace/android
+        run: |
+          set -euo pipefail
+          bc=$(find app/build/generated -name BuildConfig.java -path '*com/signaltrace*' | head -n 1)
+          if [ -z "$bc" ]; then
+            echo "::error::Could not find generated BuildConfig.java to verify."
+            exit 1
+          fi
+          fail=0
+          for field in OPENCELLID_API_KEY WIGLE_API_TOKEN; do
+            value=$(sed -nE "s/.*String[[:space:]]+$field[[:space:]]*=[[:space:]]*\"(.*)\";.*/\1/p" "$bc" | head -n 1)
+            echo "$field length: ${#value}"
+            if [ -n "$value" ]; then
+              echo "::error::$field is not empty in the public APK build."
+              fail=1
+            fi
+          done
+          manifest=$(find app/build/intermediates -name AndroidManifest.xml -path '*debug*' | grep -E 'merged_manifest|merged_manifests' | head -n 1)
+          if [ -z "$manifest" ]; then
+            echo "::error::Could not find merged debug AndroidManifest.xml to verify."
+            exit 1
+          fi
+          maps=$(python3 - "$manifest" <<'PY'
+          import re, sys
+          xml = open(sys.argv[1], encoding="utf-8").read()
+          m = re.search(r'com\.google\.android\.geo\.API_KEY"[^>]*?android:value="([^"]*)"', xml, re.S)
+          if m is None:
+              m = re.search(r'android:value="([^"]*)"[^>]*?com\.google\.android\.geo\.API_KEY"', xml, re.S)
+          print("__MISSING__" if m is None else m.group(1))
+          PY
+          )
+          if [ "$maps" = "__MISSING__" ]; then
+            echo "MAPS_API_KEY meta-data not found in merged manifest (treated as empty)."
+          else
+            echo "MAPS_API_KEY length: ${#maps}"
+            if [ -n "$maps" ]; then
+              echo "::error::MAPS_API_KEY is not empty in the public APK build."
+              fail=1
+            fi
+          fi
+          exit $fail
 
       - name: Stage APK
         run: cp SignalTrace/android/app/build/outputs/apk/debug/app-debug.apk signaltrace-debug.apk
@@ -88,4 +142,4 @@ jobs:
           gh release create signaltrace-latest signaltrace-debug.apk \
             --prerelease \
             --title "SignalTrace Android (debug, latest)" \
-            --notes "Automated debug APK build from commit ${{ github.sha }} on ${{ github.ref_name }}."
+            --notes "Automated debug APK build from commit ${{ github.sha }} on ${{ github.ref_name }}. Built without API keys because this repository and release are public."
