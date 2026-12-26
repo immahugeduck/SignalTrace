@@ -56,7 +56,20 @@ jobs:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY || secrets.GOOGLE_MAPS_API_KEY || secrets.GOOGLE_MAPS_API }}
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug -PMAPS_API_KEY="${MAPS_API_KEY:-}" --no-daemon --stacktrace
+          # Maven Central occasionally answers 429 (Too Many Requests) on cold runners.
+          # Retry the same build up to 3 times with backoff; real compile errors still fail the job.
+          for attempt in 1 2 3; do
+            if ./gradlew assembleDebug -PMAPS_API_KEY="${MAPS_API_KEY:-}" --no-daemon --stacktrace 2>&1 | tee gradle-build.log; then
+              exit 0
+            fi
+            if ! grep -qE "Received status code (429|5[0-9][0-9]) from server|Could not GET 'https://repo\.maven\.apache\.org|Read timed out|Connection reset" gradle-build.log; then
+              echo "Build failed for a non-transient reason; not retrying."
+              exit 1
+            fi
+            echo "Transient dependency download failure (attempt $attempt of 3)."
+            sleep $((attempt * 30))
+          done
+          exit 1
 
       - name: Stage APK
         run: cp SignalTrace/android/app/build/outputs/apk/debug/app-debug.apk signaltrace-debug.apk

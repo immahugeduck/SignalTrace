@@ -212,6 +212,11 @@ class SignalWatchService : Service() {
     }
 
     private fun evaluate(cells: List<CellInfo>) {
+        // A cell-info callback can arrive after the user stopped the watch; don't
+        // evaluate, persist, or notify once the service is no longer running.
+        if (!running.get()) {
+            return
+        }
         val serving = cells.firstOrNull { it.isRegistered }?.let { parseServing(it) } ?: return
         val now = System.currentTimeMillis()
         val baseline = readBaseline()

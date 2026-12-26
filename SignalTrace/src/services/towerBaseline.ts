@@ -27,6 +27,19 @@ const AREA_DECIMALS = 1;
 let memoryBaseline: TowerBaseline | null = null;
 let memoryEvents: DetectionEvent[] = [];
 
+/**
+ * Serializes read-modify-write access to the persisted baseline and event log.
+ * Foreground scans, background-event merges, Trust tower, Clear, and Reset can
+ * overlap; without this, two interleaved updates could overwrite each other
+ * (lost events or lost trusted towers).
+ */
+let storageQueue: Promise<unknown> = Promise.resolve();
+function serialized<T>(task: () => Promise<T>): Promise<T> {
+  const run = storageQueue.then(task, task);
+  storageQueue = run.catch(() => undefined);
+  return run;
+}
+
 function emptyBaseline(): TowerBaseline {
   const now = Date.now();
   return { version: 1, towers: {}, groups: {}, totalReadings: 0, createdAt: now, updatedAt: now };
@@ -55,7 +68,7 @@ async function writeJson(key: string, value: unknown): Promise<void> {
   }
 }
 
-export async function loadBaseline(): Promise<TowerBaseline> {
+async function loadBaselineUnlocked(): Promise<TowerBaseline> {
   if (memoryBaseline) {
     return memoryBaseline;
   }
@@ -64,7 +77,12 @@ export async function loadBaseline(): Promise<TowerBaseline> {
   return memoryBaseline;
 }
 
-export async function resetBaseline(): Promise<BaselineStats> {
+export function loadBaseline(): Promise<TowerBaseline> {
+  return serialized(loadBaselineUnlocked);
+}
+
+export function resetBaseline(): Promise<BaselineStats> {
+  return serialized(async () => {
   memoryBaseline = emptyBaseline();
   if (deviceInfoModule) {
     try {
@@ -73,7 +91,8 @@ export async function resetBaseline(): Promise<BaselineStats> {
       // ignore
     }
   }
-  return baselineStats(memoryBaseline);
+    return baselineStats(memoryBaseline);
+  });
 }
 
 export function baselineStats(b: TowerBaseline): BaselineStats {
@@ -85,33 +104,42 @@ export function baselineStats(b: TowerBaseline): BaselineStats {
   };
 }
 
-export async function loadDetectionEvents(): Promise<DetectionEvent[]> {
+async function loadDetectionEventsUnlocked(): Promise<DetectionEvent[]> {
   const stored = await readJson<DetectionEvent[]>(EVENTS_KEY);
   memoryEvents = Array.isArray(stored) ? stored : memoryEvents;
   return memoryEvents;
 }
 
-export async function appendDetectionEvents(events: DetectionEvent[]): Promise<DetectionEvent[]> {
+export function loadDetectionEvents(): Promise<DetectionEvent[]> {
+  return serialized(loadDetectionEventsUnlocked);
+}
+
+export function appendDetectionEvents(events: DetectionEvent[]): Promise<DetectionEvent[]> {
+  return serialized(async () => {
   if (events.length === 0) {
-    return memoryEvents;
+    return loadDetectionEventsUnlocked();
   }
-  const existing = await loadDetectionEvents();
+  const existing = await loadDetectionEventsUnlocked();
   memoryEvents = [...events, ...existing].slice(0, MAX_EVENTS);
   await writeJson(EVENTS_KEY, memoryEvents);
   return memoryEvents;
+  });
 }
 
-export async function updateDetectionEvent(
+export function updateDetectionEvent(
   id: string,
   patch: Partial<DetectionEvent>,
 ): Promise<DetectionEvent[]> {
-  const existing = await loadDetectionEvents();
+  return serialized(async () => {
+  const existing = await loadDetectionEventsUnlocked();
   memoryEvents = existing.map((e) => (e.id === id ? { ...e, ...patch, id: e.id } : e));
   await writeJson(EVENTS_KEY, memoryEvents);
   return memoryEvents;
+  });
 }
 
-export async function clearDetectionEvents(): Promise<void> {
+export function clearDetectionEvents(): Promise<void> {
+  return serialized(async () => {
   memoryEvents = [];
   if (deviceInfoModule) {
     try {
@@ -120,6 +148,7 @@ export async function clearDetectionEvents(): Promise<void> {
       // ignore
     }
   }
+  });
 }
 
 export function makeEvent(
@@ -158,15 +187,21 @@ export function cellMetadata(reading: CellReading): NonNullable<DetectionEvent['
 }
 
 export function isBaselineMature(b: TowerBaseline): boolean {
-  return b.totalReadings >= BASELINE_MATURE_READINGS && Object.keys(b.towers).length >= BASELINE_MATURE_TOWERS;
+  // Count distinct cell IDs (the same CID can be stored under two area buckets), matching SignalWatchService.kt.
+  const distinctCids = new Set(Object.values(b.towers).map((t) => t.cid)).size;
+  return b.totalReadings >= BASELINE_MATURE_READINGS && distinctCids >= BASELINE_MATURE_TOWERS;
 }
 
 /**
  * Trust tower: records a real cell the user confirmed as known into the local
  * baseline, so neither foreground scans nor Background Watch flag it again.
  */
-export async function trustTower(cell: NonNullable<DetectionEvent['cell']>): Promise<BaselineStats> {
-  const baseline = await loadBaseline();
+export function trustTower(cell: NonNullable<DetectionEvent['cell']>): Promise<BaselineStats> {
+  return serialized(() => trustTowerUnlocked(cell));
+}
+
+async function trustTowerUnlocked(cell: NonNullable<DetectionEvent['cell']>): Promise<BaselineStats> {
+  const baseline = await loadBaselineUnlocked();
   if (cell.cid == null) {
     return baselineStats(baseline);
   }
@@ -257,7 +292,14 @@ function towerKey(reading: CellReading, area: string): string {
  *  - lacMismatch: baseline for this area+operator has >= 3 readings, the CID is
  *    known, but it now reports a LAC/TAC never recorded for that area+operator.
  */
-export async function assessAndRecordBaseline(
+export function assessAndRecordBaseline(
+  reading: CellReading,
+  area: string,
+): Promise<BaselineAssessment> {
+  return serialized(() => assessAndRecordBaselineUnlocked(reading, area));
+}
+
+async function assessAndRecordBaselineUnlocked(
   reading: CellReading,
   area: string,
 ): Promise<BaselineAssessment> {
@@ -273,7 +315,7 @@ export async function assessAndRecordBaseline(
     return result;
   }
 
-  const baseline = await loadBaseline();
+  const baseline = await loadBaselineUnlocked();
   const gKey = operatorKey(reading, area);
   const tKey = towerKey(reading, area);
   const group = baseline.groups[gKey];
