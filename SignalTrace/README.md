@@ -179,3 +179,30 @@ builds fall back to the checked-in debug keystore (fine for local testing,
 
 The repo's [`cloudbuild.yaml`](../cloudbuild.yaml) runs this same Gradle build
 in Cloud Build if you want CI to produce the `.aab` artifact for you.
+
+## API keys and the public APK build
+
+`OPENCELLID_API_KEY` and `WIGLE_API_TOKEN` are compiled into the app
+(`BuildConfig`), and `MAPS_API_KEY` is written into the Android manifest.
+Anything inside an APK can be extracted by anyone who downloads it.
+
+Because this repository and its `signaltrace-latest` GitHub pre-release are
+**public**, the [Android APK workflow](../.github/workflows/android-apk.yml)
+builds with these keys left **empty** and does not read them from GitHub
+Actions secrets. A check in the workflow fails the build if a key ends up in
+the APK. The public APK still works; live tower lookups show "Not configured",
+and the map may not render tiles without a Maps key.
+
+If you want an APK with your keys built in, build it **locally** and keep that
+APK to yourself:
+
+```bash
+cd SignalTrace
+cp .env.example .env        # fill in OPENCELLID_API_KEY / WIGLE_API_TOKEN
+cd android
+./gradlew assembleDebug -PMAPS_API_KEY=your_maps_key
+```
+
+Only re-enable key injection in CI after this repository (and its releases)
+are private. Restrict the Google Maps key to this Android app
+(package name + signing certificate) in Google Cloud.
