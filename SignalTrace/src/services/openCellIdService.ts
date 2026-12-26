@@ -1,4 +1,4 @@
-import { appConfig } from '@/config';
+import { getOpenCellIdApiKey } from '@/services/apiKeys';
 import { CellReading, TowerLookupResult } from '@/types';
 
 const REQUEST_TIMEOUT_MS = 8000;
@@ -14,7 +14,7 @@ interface OpenCellIdResponse {
 export async function fetchTowerFromOpenCellId(
   reading: CellReading,
 ): Promise<TowerLookupResult> {
-  const key = appConfig.openCellIdApiKey.trim();
+  const key = (await getOpenCellIdApiKey()).trim();
   if (!key) {
     return { status: 'not_configured' };
   }

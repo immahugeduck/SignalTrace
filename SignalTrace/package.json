@@ -5,7 +5,8 @@
   "scripts": {
     "start": "react-native start",
     "android": "react-native run-android",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p tests/tsconfig.test.json && ST_TEST_OUT=$PWD/node_modules/.cache/st-test/src node --require ./tests/cjs-alias.cjs --test tests/signaltrace.test.cjs"
   },
   "dependencies": {
     "@react-native-community/netinfo": "^12.0.1",

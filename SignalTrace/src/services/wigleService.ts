@@ -1,4 +1,4 @@
-import { appConfig } from '@/config';
+import { getWigleApiToken } from '@/services/apiKeys';
 import { CellReading, TowerLookupResult } from '@/types';
 
 const REQUEST_TIMEOUT_MS = 8000;
@@ -59,7 +59,7 @@ function buildAuthHeader(rawToken: string): string | null {
 export async function fetchTowerFromWigle(
   reading: CellReading,
 ): Promise<TowerLookupResult> {
-  const authHeader = buildAuthHeader(appConfig.wigleApiToken);
+  const authHeader = buildAuthHeader(await getWigleApiToken());
   if (!authHeader) {
     return { status: 'not_configured' };
   }

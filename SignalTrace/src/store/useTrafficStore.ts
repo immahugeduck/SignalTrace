@@ -8,6 +8,7 @@ import {
   sampleDeviceTraffic,
 } from '@/services/trafficMonitor';
 import { detectAppAnomalies, detectDeviceAnomalies } from '@/services/anomalyDetector';
+import { consumeBaselineReset, isTrafficSuppressed } from '@/services/speedTestSuppression';
 
 const SAMPLE_INTERVAL_MS = 3000;
 const MAX_SNAPSHOTS = 120;
@@ -60,6 +61,15 @@ export const useTrafficStore = create<TrafficStoreState>((set, get) => {
         baseline = { rx: current.rxBytes, tx: current.txBytes };
       }
 
+      // The in-app speed test just finished its cooldown: make this fresh sample the new
+      // reference so the next delta never includes bytes moved by the speed test itself.
+      if (consumeBaselineReset()) {
+        previousSample = current;
+        windowStart = current.timestamp;
+        set({ supported: true });
+        return;
+      }
+
       if (previousSample) {
         const snapshot = computeTrafficSnapshot(previousSample, current, baseline);
         set((state) => ({
@@ -69,14 +79,22 @@ export const useTrafficStore = create<TrafficStoreState>((set, get) => {
           lastError: undefined,
         }));
 
-        pushAnomalies(detectDeviceAnomalies(snapshot));
+        // Don't flag SignalTrace's own speed-test upload/download as an anomaly.
+        const suppressed = isTrafficSuppressed();
+
+        if (!suppressed) {
+          pushAnomalies(detectDeviceAnomalies(snapshot));
+        }
 
         // Attribute anomalies to apps over the elapsed window when we have
         // usage-access permission. This is best-effort and silently no-ops
         // otherwise.
-        if (get().usageAccessGranted) {
+        if (!suppressed && get().usageAccessGranted) {
           const apps = await sampleAppTraffic(windowStart, current.timestamp);
-          pushAnomalies(detectAppAnomalies(apps));
+          // Re-check: a speed test may have started while the app query ran.
+          if (!isTrafficSuppressed()) {
+            pushAnomalies(detectAppAnomalies(apps));
+          }
         }
       }
 

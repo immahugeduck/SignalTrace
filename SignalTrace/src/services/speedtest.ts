@@ -1,6 +1,7 @@
 import { NativeEventEmitter, NativeModules } from 'react-native';
 import { SPEED_PROGRESS_EVENT, speedTestModule } from '@/native/SignalTraceNative';
 import { SpeedProgress } from '@/types';
+import { beginSpeedTest, endSpeedTest } from '@/services/speedTestSuppression';
 
 const DOWN_URL = 'https://speed.cloudflare.com/__down';
 const UP_URL = 'https://speed.cloudflare.com/__up';
@@ -490,6 +491,20 @@ function describeFailure(failure: SpeedTestFailure, partial: boolean): string {
 }
 
 export async function runSpeedTest(
+  onProgress: (p: SpeedProgress) => void,
+  externalSignal?: AbortSignal,
+): Promise<SpeedProgress> {
+  // Suppress traffic-anomaly alerts while SignalTrace's own speed test moves bytes,
+  // and for a short cooldown afterwards (covers native and XHR engines alike).
+  beginSpeedTest();
+  try {
+    return await runSpeedTestInner(onProgress, externalSignal);
+  } finally {
+    endSpeedTest();
+  }
+}
+
+async function runSpeedTestInner(
   onProgress: (p: SpeedProgress) => void,
   externalSignal?: AbortSignal,
 ): Promise<SpeedProgress> {

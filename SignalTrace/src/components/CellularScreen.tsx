@@ -16,7 +16,7 @@ import {
   SparkBars,
   StatTile,
 } from '@/components/ui/Primitives';
-import { hasTowerApisConfigured } from '@/config';
+import { hasAnyTowerApiKey, useApiKeyStore } from '@/services/apiKeys';
 import { deviceInfoModule } from '@/native/SignalTraceNative';
 import {
   ensureNotificationPermission,
@@ -66,6 +66,9 @@ export function CellularScreen(): React.JSX.Element {
   const refreshUsageAccess = useTrafficStore((state) => state.refreshUsageAccess);
   const openUsageAccessSettings = useTrafficStore((state) => state.openUsageAccessSettings);
   const trafficError = useTrafficStore((state) => state.lastError);
+  const savedApiKeys = useApiKeyStore((state) => state.saved);
+  const loadApiKeys = useApiKeyStore((state) => state.load);
+  const towerApisConfigured = hasAnyTowerApiKey(savedApiKeys);
 
   const [segment, setSegment] = useState<CellularSegment>('live');
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -125,13 +128,14 @@ export function CellularScreen(): React.JSX.Element {
   useEffect(() => {
     void loadPersisted();
     void refreshUsageAccess();
+    void loadApiKeys();
     void getWatchStatus().then((status) => {
       setWatchActive(status.watching);
       if (status.watching && !status.notificationsAllowed) {
         setNotificationsBlocked(true);
       }
     });
-  }, [loadPersisted, refreshUsageAccess]);
+  }, [loadPersisted, refreshUsageAccess, loadApiKeys]);
 
   // Refresh Usage Access state when returning from Android Settings.
   useEffect(() => {
@@ -372,12 +376,12 @@ export function CellularScreen(): React.JSX.Element {
         <View style={styles.sectionStack}>
           <TowerMap snapshots={snapshots} />
 
-          {!hasTowerApisConfigured ? (
+          {!towerApisConfigured ? (
             <Card style={styles.cardGap}>
               <SectionHeader title="TOWER LOOKUPS" right={<Pill label="Not configured" tone="neutral" />} />
               <Text style={type.body}>
-                Live tower geolocation requires an OpenCellID or WiGLE lookup key in the build
-                configuration. Local baseline and signal telemetry still work offline.
+                Live tower geolocation requires an OpenCellID or WiGLE lookup key. Add one on the
+                Device tab under API Keys (saved on this phone only). Local baseline and signal telemetry still work offline.
               </Text>
             </Card>
           ) : null}

@@ -12,6 +12,7 @@ import { colors, primitives, radius, space, tnum, type } from '@/theme';
 import { DeviceInfo } from '@/types';
 import { formatBytes } from '@/utils/format';
 import { BUILD_SHA, BUILD_TIME_UTC } from '@/buildInfo';
+import { ApiKeysCard } from '@/components/ApiKeysCard';
 
 interface DeviceScreenProps {
   refreshToken?: number;
@@ -189,6 +190,8 @@ export function DeviceScreen({ refreshToken = 0 }: DeviceScreenProps): React.JSX
           ) : null}
         </>
       ) : null}
+
+      <ApiKeysCard />
 
       <Card style={styles.cardGap}>
         <SectionHeader title="BUILD" />
