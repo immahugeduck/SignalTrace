@@ -108,6 +108,8 @@ export interface BleDevice {
   address: string;
   name?: string;
   rssi: number;
+  /** EMA-smoothed RSSI with single-packet spike rejection (used for display/sort/distance). */
+  smoothedRssi?: number;
   txPower?: number;
   type: BleDeviceType;
   bondState: string;

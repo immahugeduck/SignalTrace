@@ -158,6 +158,9 @@ function useBriefRunner() {
     try {
       // Pull in any events the native Background Watch logged before counting detections.
       await useSignalStore.getState().mergeBackgroundEvents();
+      // Saved speed runs are only loaded when the Network tab opens; load them here so
+      // speedRunCount reflects the runs actually saved on this phone.
+      await useNetworkStore.getState().loadHistory().catch(() => undefined);
       // Latest scan only: the snapshot history accumulates every 5 s scan.
       const latestScan = useSignalStore.getState().latestScan;
       const netState = useNetworkStore.getState();

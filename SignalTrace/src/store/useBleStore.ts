@@ -9,14 +9,28 @@ import {
   bleScannerModule,
   createBleEmitter,
   createOrientationEmitter,
+  deviceInfoModule,
   orientationModule,
 } from '@/native/SignalTraceNative';
-import { mergeAdvertisement, pruneStale, sortByStrength } from '@/services/bleTracker';
+import {
+  circularLerpDeg,
+  mergeAdvertisement,
+  pruneStale,
+  sortByStrength,
+} from '@/services/bleTracker';
 import { estimateBearing } from '@/services/bearingEstimator';
 
 const STALE_MS = 15000;
+/** Selected / pinned devices are kept this long after their last advertisement. */
+const LOCKED_KEEP_MS = 10 * 60 * 1000;
 const PRUNE_INTERVAL_MS = 3000;
 const MAX_BEARING_SAMPLES = 240;
+const HEADING_SMOOTH_ALPHA = 0.25;
+const BEARING_SMOOTH_ALPHA = 0.35;
+
+const LABELS_KEY = 'signaltrace.bleLabels.v1';
+const PINS_KEY = 'signaltrace.blePins.v1';
+export const MAX_LABEL_LENGTH = 40;
 
 interface BleStoreState {
   devices: BleDevice[];
@@ -26,12 +40,22 @@ interface BleStoreState {
   lastError?: string;
 
   selectedAddress?: string;
+  /** Last real record of the selected device, kept while it is briefly not advertising. */
+  selectedSnapshot?: BleDevice;
 
   /** Radar direction-finding state. */
   samplingAddress?: string;
   heading: number;
   bearingSamples: BearingSample[];
   bearingEstimate: BearingEstimate;
+  /** Circular-smoothed bearing (degrees from magnetic north), or null. */
+  smoothedBearing: number | null;
+
+  /** Custom user labels keyed by device address (persisted on this phone). */
+  labels: Record<string, string>;
+  /** Pinned device addresses (persisted on this phone). */
+  pinned: string[];
+  prefsLoaded: boolean;
 
   startScan: () => Promise<void>;
   stopScan: () => Promise<void>;
@@ -39,6 +63,9 @@ interface BleStoreState {
   selectDevice: (address?: string) => void;
   startBearingSampling: (address: string) => Promise<void>;
   stopBearingSampling: () => Promise<void>;
+  loadPrefs: () => Promise<void>;
+  setLabel: (address: string, label: string) => Promise<void>;
+  togglePin: (address: string) => Promise<void>;
 }
 
 const EMPTY_ESTIMATE: BearingEstimate = {
@@ -53,6 +80,19 @@ let failSub: EmitterSubscription | undefined;
 let headingSub: EmitterSubscription | undefined;
 let pruneTimer: ReturnType<typeof setInterval> | undefined;
 let startingScan = false;
+let prefsPromise: Promise<void> | null = null;
+let headingInitialized = false;
+// Serialize persisted writes so quick edits can never land out of order.
+let writeChain: Promise<void> = Promise.resolve();
+
+function persist(key: string, value: string): Promise<void> {
+  writeChain = writeChain
+    .then(async () => {
+      await deviceInfoModule?.setStorageItem(key, value);
+    })
+    .catch(() => undefined);
+  return writeChain;
+}
 
 function cleanupScanResources(): void {
   deviceSub?.remove();
@@ -71,12 +111,22 @@ export const useBleStore = create<BleStoreState>((set, get) => {
     // if a direction-finding session is active for this device).
     const state = get();
     const isSampling = state.samplingAddress === raw.address;
+    const isSelected = state.selectedAddress === raw.address;
 
-    if (state.realtime) {
+    if (state.realtime || isSelected) {
       const others = state.devices.filter((device) => device.address !== raw.address);
-      const existing = state.devices.find((device) => device.address === raw.address);
+      const existing =
+        state.devices.find((device) => device.address === raw.address) ??
+        (isSelected && state.selectedSnapshot?.address === raw.address
+          ? state.selectedSnapshot
+          : undefined);
       const merged = mergeAdvertisement(existing, raw);
-      set({ devices: sortByStrength([...others, merged]) });
+      // Order is decided by the list UI (stable ordering); keep strongest-first as a base.
+      const patch: Partial<BleStoreState> = { devices: sortByStrength([...others, merged]) };
+      if (isSelected) {
+        patch.selectedSnapshot = merged;
+      }
+      set(patch);
     }
 
     if (isSampling) {
@@ -86,7 +136,18 @@ export const useBleStore = create<BleStoreState>((set, get) => {
         timestamp: raw.timestamp,
       };
       const bearingSamples = [...get().bearingSamples, sample].slice(-MAX_BEARING_SAMPLES);
-      set({ bearingSamples, bearingEstimate: estimateBearing(bearingSamples) });
+      const bearingEstimate = estimateBearing(bearingSamples);
+      let smoothedBearing = get().smoothedBearing;
+      if (bearingEstimate.bearing == null) {
+        smoothedBearing = null;
+      } else if (smoothedBearing == null) {
+        smoothedBearing = bearingEstimate.bearing;
+      } else {
+        smoothedBearing =
+          Math.round(circularLerpDeg(smoothedBearing, bearingEstimate.bearing, BEARING_SMOOTH_ALPHA) * 10) /
+          10;
+      }
+      set({ bearingSamples, bearingEstimate, smoothedBearing });
     }
   }
 
@@ -97,10 +158,76 @@ export const useBleStore = create<BleStoreState>((set, get) => {
     supported: true,
     lastError: undefined,
     selectedAddress: undefined,
+    selectedSnapshot: undefined,
     samplingAddress: undefined,
     heading: 0,
     bearingSamples: [],
     bearingEstimate: EMPTY_ESTIMATE,
+    smoothedBearing: null,
+    labels: {},
+    pinned: [],
+    prefsLoaded: false,
+
+    loadPrefs: () => {
+      if (prefsPromise) {
+        return prefsPromise;
+      }
+      prefsPromise = (async () => {
+        if (!deviceInfoModule) {
+          set({ prefsLoaded: true });
+          return;
+        }
+        try {
+          const [rawLabels, rawPins] = await Promise.all([
+            deviceInfoModule.getStorageItem(LABELS_KEY),
+            deviceInfoModule.getStorageItem(PINS_KEY),
+          ]);
+          const labels: Record<string, string> = {};
+          if (rawLabels) {
+            const parsed = JSON.parse(rawLabels) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+                if (typeof v === 'string' && v.trim()) {
+                  labels[k] = v;
+                }
+              }
+            }
+          }
+          let pinned: string[] = [];
+          if (rawPins) {
+            const parsed = JSON.parse(rawPins) as unknown;
+            if (Array.isArray(parsed)) {
+              pinned = parsed.filter((v): v is string => typeof v === 'string');
+            }
+          }
+          set({ labels, pinned, prefsLoaded: true });
+        } catch {
+          set({ prefsLoaded: true });
+        }
+      })();
+      return prefsPromise;
+    },
+
+    setLabel: async (address: string, label: string) => {
+      const trimmed = label.trim().slice(0, MAX_LABEL_LENGTH);
+      const labels = { ...get().labels };
+      if (trimmed) {
+        labels[address] = trimmed;
+      } else {
+        delete labels[address];
+      }
+      set({ labels });
+      await persist(LABELS_KEY, JSON.stringify(labels));
+    },
+
+    togglePin: async (address: string) => {
+      const current = get().pinned;
+      const pinned = current.includes(address)
+        ? current.filter((a) => a !== address)
+        : [address, ...current];
+      set({ pinned });
+      await persist(PINS_KEY, JSON.stringify(pinned));
+    },
 
     startScan: async () => {
       if (get().isScanning || startingScan) {
@@ -110,6 +237,7 @@ export const useBleStore = create<BleStoreState>((set, get) => {
         set({ supported: false, lastError: 'Bluetooth scanning is unavailable in this build.' });
         return;
       }
+      void get().loadPrefs();
 
       startingScan = true;
       try {
@@ -134,7 +262,27 @@ export const useBleStore = create<BleStoreState>((set, get) => {
         set({ isScanning: true, supported: true, lastError: undefined });
 
         pruneTimer = setInterval(() => {
-          set((s) => ({ devices: pruneStale(s.devices, Date.now(), STALE_MS) }));
+          set((s) => {
+            const now = Date.now();
+            const keep = new Set<string>(s.pinned);
+            if (s.selectedAddress) {
+              keep.add(s.selectedAddress);
+            }
+            if (s.samplingAddress) {
+              keep.add(s.samplingAddress);
+            }
+            const recent = pruneStale(s.devices, now, STALE_MS);
+            const kept = s.devices.filter(
+              (d) => keep.has(d.address) && now - d.lastSeenAt <= LOCKED_KEEP_MS,
+            );
+            const merged = [...recent];
+            for (const d of kept) {
+              if (!merged.some((m) => m.address === d.address)) {
+                merged.push(d);
+              }
+            }
+            return { devices: merged };
+          });
         }, PRUNE_INTERVAL_MS);
       } catch (error) {
         cleanupScanResources();
@@ -158,20 +306,37 @@ export const useBleStore = create<BleStoreState>((set, get) => {
 
     setRealtime: (value: boolean) => set({ realtime: value }),
 
-    selectDevice: (address?: string) => set({ selectedAddress: address }),
+    selectDevice: (address?: string) => {
+      if (!address) {
+        set({ selectedAddress: undefined, selectedSnapshot: undefined });
+        return;
+      }
+      const device = get().devices.find((d) => d.address === address);
+      set({ selectedAddress: address, selectedSnapshot: device ?? get().selectedSnapshot });
+    },
 
     startBearingSampling: async (address: string) => {
       headingSub?.remove();
       headingSub = undefined;
+      headingInitialized = false;
       set({
         samplingAddress: address,
         bearingSamples: [],
         bearingEstimate: EMPTY_ESTIMATE,
+        smoothedBearing: null,
       });
       if (orientationModule) {
         const emitter = createOrientationEmitter();
         headingSub = emitter?.addListener(HEADING_EVENT, (payload: { heading: number }) => {
-          set({ heading: payload.heading });
+          if (typeof payload?.heading !== 'number' || !Number.isFinite(payload.heading)) {
+            return;
+          }
+          const raw = ((payload.heading % 360) + 360) % 360;
+          const prev = get().heading;
+          // Circular smoothing across the 0°/360° wrap so the compass doesn't jitter.
+          const next = headingInitialized ? circularLerpDeg(prev, raw, HEADING_SMOOTH_ALPHA) : raw;
+          headingInitialized = true;
+          set({ heading: Math.round(next * 10) / 10 });
         });
         try {
           await orientationModule.start();

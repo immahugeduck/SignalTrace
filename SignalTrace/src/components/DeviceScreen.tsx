@@ -11,6 +11,7 @@ import { deviceInfoModule } from '@/native/SignalTraceNative';
 import { colors, primitives, radius, space, tnum, type } from '@/theme';
 import { DeviceInfo } from '@/types';
 import { formatBytes } from '@/utils/format';
+import { BUILD_SHA, BUILD_TIME_UTC } from '@/buildInfo';
 
 interface DeviceScreenProps {
   refreshToken?: number;
@@ -188,6 +189,14 @@ export function DeviceScreen({ refreshToken = 0 }: DeviceScreenProps): React.JSX
           ) : null}
         </>
       ) : null}
+
+      <Card style={styles.cardGap}>
+        <SectionHeader title="BUILD" />
+        <View>
+          <KeyValueRow first label="Build" value={BUILD_SHA} mono />
+          <KeyValueRow label="Built (UTC)" value={BUILD_TIME_UTC} mono />
+        </View>
+      </Card>
     </ScrollView>
   );
 }

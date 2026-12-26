@@ -1,3 +1,5 @@
+import { NativeEventEmitter, NativeModules } from 'react-native';
+import { SPEED_PROGRESS_EVENT, speedTestModule } from '@/native/SignalTraceNative';
 import { SpeedProgress } from '@/types';
 
 const DOWN_URL = 'https://speed.cloudflare.com/__down';
@@ -84,12 +86,114 @@ function headerValue(xhr: XMLHttpRequest, name: string): string | null {
   }
 }
 
+
+let transferCounter = 0;
+
+/** Which transport ran the most recent transfer (for diagnostics in the UI/export). */
+export function speedTestEngine(): 'native' | 'xhr' {
+  return speedTestModule ? 'native' : 'xhr';
+}
+
+interface NativeRejection {
+  code?: string;
+  message?: string;
+}
+
+/**
+ * Native transfer through SpeedTestModule (HttpURLConnection on a background thread,
+ * 16 KB streaming buffer, real connect/read timeouts, Referer set natively, instant cancel).
+ */
+function nativeTransfer(opts: TransferOptions): Promise<TransferResult> {
+  const native = speedTestModule!;
+  return new Promise<TransferResult>((resolve, reject) => {
+    if (opts.signal?.aborted) {
+      reject(new SpeedTestFailure('aborted', opts.phase, 'Cancelled'));
+      return;
+    }
+    transferCounter += 1;
+    const id = `st-${Date.now()}-${transferCounter}`;
+    const started = Date.now();
+    let lastLoaded = 0;
+    let settled = false;
+
+    const emitter = new NativeEventEmitter(NativeModules.SignalTraceSpeedTest);
+    const sub = emitter.addListener(SPEED_PROGRESS_EVENT, (payload: { id: string; loaded: number }) => {
+      if (payload?.id === id && typeof payload.loaded === 'number' && payload.loaded > lastLoaded) {
+        lastLoaded = payload.loaded;
+        opts.onBytes?.(payload.loaded);
+      }
+    });
+
+    const cleanup = () => {
+      sub.remove();
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+    const settle = (fn: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      fn();
+    };
+    function onAbort() {
+      void native.cancel(id).catch(() => undefined);
+      settle(() => reject(new SpeedTestFailure('aborted', opts.phase, 'Cancelled', lastLoaded, Date.now() - started)));
+    }
+    opts.signal?.addEventListener('abort', onAbort);
+
+    const uploadBytes = opts.body != null ? opts.body.length : 0;
+    native
+      .runTransfer(
+        id,
+        opts.method,
+        opts.url,
+        uploadBytes,
+        Math.min(opts.requestTimeoutMs, 15_000),
+        opts.stallMs ?? Math.min(opts.requestTimeoutMs, 15_000),
+        opts.requestTimeoutMs,
+      )
+      .then((result) => {
+        settle(() =>
+          resolve({
+            bytes: opts.method === 'POST' ? uploadBytes || result.bytes : result.bytes,
+            ms: result.ms > 0 ? result.ms : Date.now() - started,
+            status: result.status,
+          }),
+        );
+      })
+      .catch((err: NativeRejection) => {
+        const code = err?.code ?? '';
+        const message = err?.message ?? 'Network request failed';
+        const ms = Date.now() - started;
+        settle(() => {
+          if (code === 'CANCELLED') {
+            reject(new SpeedTestFailure('aborted', opts.phase, 'Cancelled', lastLoaded, ms));
+          } else if (code === 'TIMEOUT') {
+            reject(new SpeedTestFailure('timeout', opts.phase, message, lastLoaded, ms));
+          } else if (code === 'STALLED') {
+            reject(new SpeedTestFailure('stalled', opts.phase, message, lastLoaded, ms));
+          } else if (code.startsWith('HTTP_')) {
+            reject(new SpeedTestFailure('http', opts.phase, `HTTP ${code.slice(5)}`, lastLoaded, ms));
+          } else {
+            reject(new SpeedTestFailure('network', opts.phase, message, lastLoaded, ms));
+          }
+        });
+      });
+  });
+}
+
+/** Native module when present in this build; XMLHttpRequest fallback otherwise. */
+function transfer(opts: TransferOptions): Promise<TransferResult> {
+  return speedTestModule ? nativeTransfer(opts) : xhrTransfer(opts);
+}
+
 /**
  * One real HTTP transfer over XMLHttpRequest. Resolves with the real byte count and duration.
  * Rejects with SpeedTestFailure on abort, native timeout, stall (no bytes moving), or network error.
  * The response body is never decoded into JS (no blob/base64/arrayBuffer round trip).
  */
-function transfer(opts: TransferOptions): Promise<TransferResult> {
+function xhrTransfer(opts: TransferOptions): Promise<TransferResult> {
   return new Promise<TransferResult>((resolve, reject) => {
     if (opts.signal?.aborted) {
       reject(new SpeedTestFailure('aborted', opts.phase, 'Cancelled'));
@@ -369,7 +473,7 @@ function describeFailure(failure: SpeedTestFailure, partial: boolean): string {
   let reason: string;
   switch (failure.kind) {
     case 'stalled':
-      reason = `${phaseName} stalled: no data moved for ${TRANSFER_STALL_MS / 1000} seconds`;
+      reason = `${phaseName} stalled: no data moved for ${TRANSFER_STALL_MS / 1000} seconds (${failure.message})`;
       break;
     case 'timeout':
       reason = `${phaseName} timed out`;
@@ -378,7 +482,7 @@ function describeFailure(failure: SpeedTestFailure, partial: boolean): string {
       reason = `${phaseName} failed: the speed test server answered ${failure.message}`;
       break;
     default:
-      reason = `${phaseName} failed: network request failed`;
+      reason = `${phaseName} failed: ${failure.message && failure.message !== 'Network request failed' ? failure.message : 'network request failed'}`;
   }
   return partial
     ? `${reason}. The results measured before that are shown below. Check your connection and try again.`

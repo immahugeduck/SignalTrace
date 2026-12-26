@@ -5,7 +5,8 @@ import { quickPing } from '@/services/netcheck';
 import { buildNetworkFindings } from '@/services/networkAssessment';
 import { fetchPublicIp } from '@/services/publicIp';
 import { clearSpeedRuns, loadSpeedRuns, saveSpeedRun } from '@/services/speedHistory';
-import { emptySpeedProgress, runSpeedTest } from '@/services/speedtest';
+import { emptySpeedProgress, runSpeedTest, speedTestEngine } from '@/services/speedtest';
+import { loadLastSpeedError, saveLastSpeedError } from '@/services/speedDiagnostics';
 import { NetworkFinding, NetworkInfo, PingResult, PublicIpInfo, SpeedProgress, SpeedRun } from '@/types';
 
 const EMPTY_NETWORK: NetworkInfo = {
@@ -29,6 +30,8 @@ interface NetworkStoreState {
   loadingDiagnostics: boolean;
   speedProgress: SpeedProgress;
   speedRuns: SpeedRun[];
+  /** Last speed-test failure/diagnostic message (persisted on this phone), or null. */
+  lastSpeedError: string | null;
   refreshDiagnostics: () => Promise<void>;
   loadHistory: () => Promise<void>;
   startSpeedTest: () => Promise<void>;
@@ -48,10 +51,12 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
   loadingDiagnostics: false,
   speedProgress: emptySpeedProgress(),
   speedRuns: [],
+  lastSpeedError: null,
 
   loadHistory: async () => {
     const runs = await loadSpeedRuns();
-    set({ speedRuns: runs });
+    const lastSpeedError = await loadLastSpeedError();
+    set({ speedRuns: runs, lastSpeedError });
   },
 
   refreshDiagnostics: async () => {
@@ -114,6 +119,8 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
     const controller = new AbortController();
     activeController = controller;
 
+    set({ lastSpeedError: null });
+
     const finalState = await runSpeedTest(
       (progress) => {
         // Ignore late updates from a run that was cancelled or replaced.
@@ -146,7 +153,14 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
         countryCode: publicIp?.countryCode ?? null,
         isVpn: network.isVpn,
       });
-      set({ speedRuns: runs });
+      set({ speedRuns: runs, lastSpeedError: null });
+      void saveLastSpeedError(null);
+    } else if (finalState.phase === 'error') {
+      const message = `[${new Date().toLocaleString()} · ${speedTestEngine()} engine] ${
+        finalState.error ?? 'Speed test failed'
+      }`;
+      set({ lastSpeedError: message });
+      void saveLastSpeedError(message);
     }
   },
 

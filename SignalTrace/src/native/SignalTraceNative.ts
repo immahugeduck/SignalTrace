@@ -88,6 +88,29 @@ export interface DeviceInfoModule {
 }
 
 
+export interface NativeSpeedTransferResult {
+  bytes: number;
+  ms: number;
+  ttfbMs: number;
+  status: number;
+}
+
+export interface SpeedTestModule {
+  runTransfer(
+    id: string,
+    method: 'GET' | 'POST',
+    url: string,
+    uploadBytes: number,
+    connectTimeoutMs: number,
+    readTimeoutMs: number,
+    overallTimeoutMs: number,
+  ): Promise<NativeSpeedTransferResult>;
+  cancel(id: string): Promise<boolean>;
+  cancelAll(): Promise<boolean>;
+  addListener(eventName: string): void;
+  removeListeners(count: number): void;
+}
+
 export interface SignalWatchModule {
   startWatch(): Promise<boolean>;
   stopWatch(): Promise<boolean>;
@@ -105,6 +128,7 @@ interface NativeModuleRegistry {
   SignalTraceWifiScanner?: WifiScannerModule;
   SignalTraceDeviceInfo?: DeviceInfoModule;
   SignalTraceWatch?: SignalWatchModule;
+  SignalTraceSpeedTest?: SpeedTestModule;
 }
 
 const modules = NativeModules as NativeModuleRegistry;
@@ -124,6 +148,9 @@ export const wifiScannerModule: WifiScannerModule | undefined =
 
 export const deviceInfoModule: DeviceInfoModule | undefined =
   modules.SignalTraceDeviceInfo;
+
+export const speedTestModule: SpeedTestModule | undefined = modules.SignalTraceSpeedTest;
+export const SPEED_PROGRESS_EVENT = 'SignalTraceSpeedProgress';
 
 export const BLE_DEVICE_EVENT = 'SignalTraceBleDevice';
 export const BLE_SCAN_FAILED_EVENT = 'SignalTraceBleScanFailed';

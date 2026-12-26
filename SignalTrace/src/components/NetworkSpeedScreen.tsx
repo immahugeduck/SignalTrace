@@ -71,6 +71,7 @@ export function NetworkSpeedScreen(): React.JSX.Element {
     loadingDiagnostics,
     speedProgress,
     speedRuns,
+    lastSpeedError,
     refreshDiagnostics,
     loadHistory,
     startSpeedTest,
@@ -218,6 +219,12 @@ export function NetworkSpeedScreen(): React.JSX.Element {
           <View style={styles.errorBanner} accessibilityRole="alert">
             <Text style={styles.errorText}>{speedProgress.error}</Text>
           </View>
+        ) : null}
+
+        {lastSpeedError && !speedProgress.error ? (
+          <Text style={[type.rowMeta, tnum]}>Last speed test error: {lastSpeedError}</Text>
+        ) : lastSpeedError && speedProgress.error && lastSpeedError !== speedProgress.error ? (
+          <Text style={[type.rowMeta, tnum]}>{lastSpeedError}</Text>
         ) : null}
 
         <Button

@@ -18,8 +18,10 @@ const PATH_LOSS_EXPONENT = 2.5;
  *
  *   distance = 10 ^ ((referenceRssi - rssi) / (10 * n))
  *
- * When the advertisement includes a calibrated `txPower` (RSSI at 1 m) we use
- * it; otherwise we fall back to {@link DEFAULT_RSSI_AT_ONE_METER}.
+ * Android's ScanResult.getTxPower() reports the advertiser's *transmit* power
+ * (typically -20..+10 dBm), not the calibrated RSSI at 1 m, so it is only used as
+ * the 1 m reference when it falls in the plausible calibrated range (-100..-30 dBm).
+ * Otherwise the default reference is used.
  *
  * The result is a coarse estimate — RSSI is noisy and multipath-prone — so it
  * is clamped to a sane range and rounded to a friendly precision.
@@ -29,7 +31,8 @@ export function rssiToDistanceMeters(rssi: number, txPower?: number): number {
     return 0;
   }
 
-  const referenceRssi = txPower != null && txPower < 0 ? txPower : DEFAULT_RSSI_AT_ONE_METER;
+  const calibrated = txPower != null && txPower <= -30 && txPower >= -100;
+  const referenceRssi = calibrated ? (txPower as number) : DEFAULT_RSSI_AT_ONE_METER;
   const ratio = (referenceRssi - rssi) / (10 * PATH_LOSS_EXPONENT);
   const distance = Math.pow(10, ratio);
 

@@ -18,6 +18,7 @@ class SignalTracePackage : ReactPackage {
             WifiScannerModule(reactContext),
             DeviceInfoModule(reactContext),
             SignalWatchModule(reactContext),
+            SpeedTestModule(reactContext),
         )
 
     override fun createViewManagers(

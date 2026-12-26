@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { BleDeviceDetail } from '@/components/BleDeviceDetail';
+import { BleDeviceDetail, BleLabelEditor } from '@/components/BleDeviceDetail';
+import { displayRssi } from '@/services/bleTracker';
 import { BleDeviceList } from '@/components/BleDeviceList';
 import { BleRadar } from '@/components/BleRadar';
 import { Button, Card, EmptyState, Pill, SectionHeader, Sheet } from '@/components/ui/Primitives';
@@ -18,6 +19,10 @@ export function BluetoothScreen(): React.JSX.Element {
   const samplingAddress = useBleStore((state) => state.samplingAddress);
   const heading = useBleStore((state) => state.heading);
   const bearingEstimate = useBleStore((state) => state.bearingEstimate);
+  const smoothedBearing = useBleStore((state) => state.smoothedBearing);
+  const selectedSnapshot = useBleStore((state) => state.selectedSnapshot);
+  const labels = useBleStore((state) => state.labels);
+  const pinned = useBleStore((state) => state.pinned);
 
   const startScan = useBleStore((state) => state.startScan);
   const stopScan = useBleStore((state) => state.stopScan);
@@ -25,13 +30,39 @@ export function BluetoothScreen(): React.JSX.Element {
   const selectDevice = useBleStore((state) => state.selectDevice);
   const startBearingSampling = useBleStore((state) => state.startBearingSampling);
   const stopBearingSampling = useBleStore((state) => state.stopBearingSampling);
+  const loadPrefs = useBleStore((state) => state.loadPrefs);
+  const setLabel = useBleStore((state) => state.setLabel);
+  const togglePin = useBleStore((state) => state.togglePin);
+
+  // Ticks once a second so "Signal paused · X s ago" stays current.
+  const [now, setNow] = useState(() => Date.now());
 
   const [permissionError, setPermissionError] = useState<string | null>(null);
 
-  const selected = useMemo(
-    () => devices.find((device) => device.address === selectedAddress),
-    [devices, selectedAddress],
-  );
+  useEffect(() => {
+    void loadPrefs();
+  }, [loadPrefs]);
+
+  useEffect(() => {
+    if (!selectedAddress) {
+      return;
+    }
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [selectedAddress]);
+
+  // Keep the selected device visible from its last real record if it drops out of the live list.
+  const selected = useMemo(() => {
+    const live = devices.find((device) => device.address === selectedAddress);
+    if (live) {
+      return live;
+    }
+    return selectedAddress && selectedSnapshot?.address === selectedAddress ? selectedSnapshot : undefined;
+  }, [devices, selectedAddress, selectedSnapshot]);
+
+  const pausedSeconds = selected ? Math.max(0, Math.round((now - selected.lastSeenAt) / 1000)) : 0;
+  const signalPaused = Boolean(selected && (pausedSeconds >= 4 || !isScanning));
+  const selectedLabel = selected ? labels[selected.address] : undefined;
 
   // Stop scanning when the screen unmounts (e.g. switching tabs).
   useEffect(() => {
@@ -114,17 +145,20 @@ export function BluetoothScreen(): React.JSX.Element {
           onToggleRealtime={setRealtime}
           onSelect={selectDevice}
           onStartScan={() => void handleToggleScan()}
+          labels={labels}
+          pinned={pinned}
+          onTogglePin={(address) => void togglePin(address)}
         />
       ) : null}
 
       <Sheet
         visible={Boolean(selected)}
-        title={selected?.name ?? selected?.address ?? 'Device'}
+        title={selectedLabel ?? selected?.name ?? selected?.address ?? 'Device'}
         subtitle={
           selected
             ? isSampling
-              ? 'Direction-finding radar'
-              : `MAC ${selected.address}`
+              ? `Direction-finding radar${selectedLabel || selected.name ? ` · ${selected.name ?? selected.address}` : ''}`
+              : `${selectedLabel && selected.name ? `${selected.name} · ` : ''}MAC ${selected.address}`
             : undefined
         }
         onClose={() => void handleCloseDetail()}
@@ -146,15 +180,42 @@ export function BluetoothScreen(): React.JSX.Element {
       >
         {selected ? (
           isSampling ? (
-            <BleRadar
-              deviceLabel={selected.name ?? selected.address}
-              rssi={selected.rssi}
-              heading={heading}
-              estimate={bearingEstimate}
-              history={selected.history}
-            />
+            <View style={styles.radarStack}>
+              <BleRadar
+                deviceLabel={selectedLabel ?? selected.name ?? selected.address}
+                rssi={displayRssi(selected)}
+                heading={heading}
+                estimate={
+                  smoothedBearing != null && bearingEstimate.bearing != null
+                    ? { ...bearingEstimate, bearing: smoothedBearing }
+                    : bearingEstimate
+                }
+                history={selected.history}
+                pausedSeconds={signalPaused ? pausedSeconds : null}
+              />
+              <BleLabelEditor
+                address={selected.address}
+                label={selectedLabel}
+                pinned={pinned.includes(selected.address)}
+                onSaveLabel={(label) => void setLabel(selected.address, label)}
+                onTogglePin={() => void togglePin(selected.address)}
+              />
+            </View>
           ) : (
-            <BleDeviceDetail device={selected} />
+            <View style={styles.radarStack}>
+              {signalPaused ? (
+                <Text style={styles.pausedText}>
+                  Signal paused · {pausedSeconds} s ago · showing last reading
+                </Text>
+              ) : null}
+              <BleDeviceDetail
+                device={selected}
+                label={selectedLabel}
+                pinned={pinned.includes(selected.address)}
+                onSaveLabel={(label) => void setLabel(selected.address, label)}
+                onTogglePin={() => void togglePin(selected.address)}
+              />
+            </View>
           )
         ) : null}
       </Sheet>
@@ -163,6 +224,15 @@ export function BluetoothScreen(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
+  radarStack: {
+    gap: space.md,
+  },
+  pausedText: {
+    color: colors.warn,
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
   cardGap: {
     gap: space.sm,
   },

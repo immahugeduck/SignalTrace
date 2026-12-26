@@ -1,6 +1,7 @@
 import { BearingEstimate, BearingSample } from '@/types';
 import { rssiToDistanceMeters } from '@/utils/distance';
 import { clamp } from '@/utils/math';
+import { circularMeanDeg, smoothRssi } from '@/services/bleTracker';
 
 const MIN_SAMPLES = 8;
 const BUCKET_DEGREES = 15;
@@ -20,8 +21,15 @@ const BUCKET_DEGREES = 15;
  * radar UX rather than promising true angle-of-arrival.
  */
 export function estimateBearing(samples: BearingSample[]): BearingEstimate {
-  const latestRssi = samples.length > 0 ? samples[samples.length - 1].rssi : -100;
-  const distanceMeters = rssiToDistanceMeters(latestRssi);
+  // Distance from the smoothed RSSI of the recent samples, so one noisy packet
+  // doesn't make the radar blip jump in and out.
+  let smoothed: number | undefined;
+  let prevRaw: number | undefined;
+  for (const sample of samples.slice(-20)) {
+    smoothed = smoothRssi(smoothed, prevRaw, sample.rssi);
+    prevRaw = sample.rssi;
+  }
+  const distanceMeters = smoothed != null ? rssiToDistanceMeters(smoothed) : 0;
 
   if (samples.length < MIN_SAMPLES) {
     return {
@@ -67,7 +75,29 @@ export function estimateBearing(samples: BearingSample[]): BearingEstimate {
     return { bearing: null, confidence: 0, distanceMeters, sampleCount: samples.length };
   }
 
-  const bearing = bestBucket * BUCKET_DEGREES + BUCKET_DEGREES / 2;
+  // Circular mean of the best bucket and its two neighbours, weighted by how much
+  // stronger each bucket is than the weakest direction. Handles the 0°/360° wrap and
+  // avoids snapping between adjacent 15° bucket centres.
+  const neighbourIdx = [
+    (bestBucket - 1 + bucketCount) % bucketCount,
+    bestBucket,
+    (bestBucket + 1) % bucketCount,
+  ];
+  const angles: number[] = [];
+  for (const idx of neighbourIdx) {
+    if (counts[idx] === 0) {
+      continue;
+    }
+    const avg = sums[idx] / counts[idx];
+    const weight = Math.max(0.5, avg - worstAvg);
+    const centre = idx * BUCKET_DEGREES + BUCKET_DEGREES / 2;
+    const repeats = Math.max(1, Math.round(weight));
+    for (let k = 0; k < repeats; k += 1) {
+      angles.push(centre);
+    }
+  }
+  const mean = circularMeanDeg(angles);
+  const bearing = Math.round((mean ?? bestBucket * BUCKET_DEGREES + BUCKET_DEGREES / 2) * 10) / 10 % 360;
 
   // Contrast: a >= 20 dB spread across directions is a strong directional cue.
   const contrast = clamp((bestAvg - worstAvg) / 20, 0, 1);

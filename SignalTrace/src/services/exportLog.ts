@@ -3,6 +3,8 @@ import { useNetworkStore } from '@/store/useNetworkStore';
 import { useTrafficStore } from '@/store/useTrafficStore';
 import { BaselineStats, DetectionEvent, NetworkFinding, TrafficAnomaly } from '@/types';
 import { SanitizedBriefPayload } from '@/services/sanitizeBrief';
+import { BUILD_SHA, BUILD_TIME_UTC } from '@/buildInfo';
+import { loadLastSpeedError } from '@/services/speedDiagnostics';
 
 export interface ExportInput {
   events: DetectionEvent[];
@@ -13,6 +15,8 @@ export interface ExportInput {
   anomalies?: TrafficAnomaly[];
   /** Real network diagnostic findings currently computed on this phone. */
   findings?: NetworkFinding[];
+  /** Last speed-test failure message recorded on this phone, if any. */
+  lastSpeedError?: string | null;
 }
 
 function formatEvent(event: DetectionEvent): string {
@@ -39,11 +43,12 @@ function detectionCounts(events: DetectionEvent[], baseline: BaselineStats) {
  * generated before background events were merged can never disagree with the exported log.
  * Traffic anomaly and network caution/risk details are included (local share only; nothing is uploaded).
  */
-export function buildExportText({ events, baseline, brief, briefText, anomalies, findings }: ExportInput): string {
+export function buildExportText({ events, baseline, brief, briefText, anomalies, findings, lastSpeedError }: ExportInput): string {
   const flaggedFindings = (findings ?? []).filter((f) => f.level === 'caution' || f.level === 'risk');
   const lines: string[] = [
-    'SignalTrace export',
+    `SignalTrace export · build ${BUILD_SHA}`,
     `Generated ${new Date().toLocaleString()}`,
+    `Build time (UTC): ${BUILD_TIME_UTC}`,
     '',
     `Local baseline: ${baseline.knownTowers} known tower(s), ${baseline.groups} group(s), ${baseline.totalReadings} reading(s).`,
     '',
@@ -78,6 +83,11 @@ export function buildExportText({ events, baseline, brief, briefText, anomalies,
     }
   }
 
+  if (lastSpeedError !== undefined) {
+    lines.push('', 'Last speed test error');
+    lines.push(lastSpeedError ? `  ${lastSpeedError}` : '  None recorded.');
+  }
+
   const syncedBrief = brief
     ? { ...brief, detections: detectionCounts(events, baseline) }
     : undefined;
@@ -91,10 +101,13 @@ export function buildExportText({ events, baseline, brief, briefText, anomalies,
     JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
+        buildSha: BUILD_SHA,
+        buildTimeUtc: BUILD_TIME_UTC,
         baseline,
         events,
         ...(anomalies ? { trafficAnomalies: anomalies } : {}),
         ...(findings ? { networkFindings: flaggedFindings } : {}),
+        ...(lastSpeedError !== undefined ? { lastSpeedError } : {}),
         ...(syncedBrief ? { brief: syncedBrief } : {}),
       },
       null,
@@ -107,10 +120,16 @@ export function buildExportText({ events, baseline, brief, briefText, anomalies,
 export async function shareLog(input: ExportInput): Promise<void> {
   // Always include the real traffic anomalies and network findings recorded on this phone,
   // even if a caller forgets to pass them, so the export can never silently drop them.
+  // Saved speed runs / last error live on disk; load them so the brief count and diagnostics
+  // are right even if the Network tab was never opened in this session.
+  await useNetworkStore.getState().loadHistory().catch(() => undefined);
+  const storedError =
+    useNetworkStore.getState().lastSpeedError ?? (await loadLastSpeedError().catch(() => null));
   const complete: ExportInput = {
     ...input,
     anomalies: input.anomalies ?? useTrafficStore.getState().anomalies,
     findings: input.findings ?? useNetworkStore.getState().findings,
+    lastSpeedError: input.lastSpeedError !== undefined ? input.lastSpeedError : storedError,
   };
   await Share.share(
     { title: 'SignalTrace log', message: buildExportText(complete) },

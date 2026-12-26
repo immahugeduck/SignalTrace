@@ -12,6 +12,8 @@ interface BleRadarProps {
   heading: number;
   estimate: BearingEstimate;
   history?: BleSignalSample[];
+  /** Seconds since the last real advertisement when the signal is paused, else null. */
+  pausedSeconds?: number | null;
 }
 
 const SIZE = 264;
@@ -57,6 +59,7 @@ export function BleRadar({
   heading,
   estimate,
   history = [],
+  pausedSeconds = null,
 }: BleRadarProps): React.JSX.Element {
   const northOffset = polarToOffset(-heading, RADIUS + 11, 16);
 
@@ -95,6 +98,13 @@ export function BleRadar({
           tone={confPct >= 60 ? 'accent' : 'neutral'}
         />
       </View>
+
+      {pausedSeconds != null ? (
+        <Text style={styles.paused}>
+          Signal paused · {pausedSeconds} s ago
+          {hasBearing ? ' · Holding last bearing' : ' · Holding last reading'}
+        </Text>
+      ) : null}
 
       <Text style={styles.guidance}>{guidance}</Text>
 
@@ -187,7 +197,7 @@ export function BleRadar({
       <View style={styles.statsRow}>
         <StatTile
           label="Signal"
-          value={rssi != null ? String(rssi) : '—'}
+          value={rssi != null ? String(Math.round(rssi)) : '—'}
           unit={rssi != null ? 'dBm' : undefined}
           valueColor={rssi != null ? rssiColor(rssi) : undefined}
         />
@@ -220,6 +230,12 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'center',
     gap: 8,
+  },
+  paused: {
+    color: colors.warn,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
   },
   guidance: {
     color: colors.text,
