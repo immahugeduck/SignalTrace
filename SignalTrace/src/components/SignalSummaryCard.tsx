@@ -9,12 +9,14 @@ interface SignalSummaryCardProps {
   latest?: ScanSnapshot;
   isScanning?: boolean;
   downgradeActive?: boolean;
+  backgroundWatchActive?: boolean;
 }
 
 export function SignalSummaryCard({
   latest,
   isScanning = false,
   downgradeActive = false,
+  backgroundWatchActive = false,
 }: SignalSummaryCardProps): React.JSX.Element {
   const reading = latest?.reading;
   const quality = reading
@@ -98,6 +100,9 @@ export function SignalSummaryCard({
           tone={downgradeActive ? 'bad' : 'good'}
           dot
         />
+        {backgroundWatchActive ? (
+          <Pill label="Background Watch · Active" tone="accent" dot pulsing />
+        ) : null}
         {ghost ? (
           <Pill
             label={

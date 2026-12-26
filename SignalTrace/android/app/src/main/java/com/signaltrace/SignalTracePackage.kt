@@ -17,6 +17,7 @@ class SignalTracePackage : ReactPackage {
             OrientationModule(reactContext),
             WifiScannerModule(reactContext),
             DeviceInfoModule(reactContext),
+            SignalWatchModule(reactContext),
         )
 
     override fun createViewManagers(

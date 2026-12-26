@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { shareLog } from '@/services/exportLog';
 import { Icon, IconName } from '@/components/ui/Icons';
 import { Button, Card, EmptyState, Pill, PillTone, Sheet } from '@/components/ui/Primitives';
 import { appConfig } from '@/config';
@@ -331,17 +332,33 @@ export function BriefSheet({ visible, onClose }: BriefSheetProps): React.JSX.Ele
       }
       onClose={onClose}
       footer={
-        <Button
-          label={
-            brief.busy
-              ? 'Building…'
-              : brief.payload
-                ? 'Regenerate Brief'
-                : 'Generate Brief'
-          }
-          loading={brief.busy}
-          onPress={() => void brief.run()}
-        />
+        <View style={styles.footerRow}>
+          <Button
+            label={
+              brief.busy
+                ? 'Building…'
+                : brief.payload
+                  ? 'Regenerate Brief'
+                  : 'Generate Brief'
+            }
+            loading={brief.busy}
+            onPress={() => void brief.run()}
+            style={styles.footerButton}
+          />
+          <Button
+            label="Share / Export Log"
+            variant="secondary"
+            onPress={() =>
+              void shareLog({
+                events: useSignalStore.getState().events,
+                baseline: useSignalStore.getState().baseline,
+                brief: brief.payload ?? undefined,
+                briefText: brief.remoteText,
+              }).catch(() => undefined)
+            }
+            style={styles.footerButton}
+          />
+        </View>
       }
     >
       <BriefBody
@@ -401,4 +418,6 @@ const styles = StyleSheet.create({
   },
   groupLines: { gap: 4 },
   nextChecks: { gap: 6, backgroundColor: colors.inset },
+  footerRow: { gap: space.sm },
+  footerButton: { alignSelf: 'stretch' },
 });

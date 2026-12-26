@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, AppState, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { DataAnomalyList } from '@/components/DataAnomalyList';
 import { DataUsageCard } from '@/components/DataUsageCard';
 import { SignalSummaryCard } from '@/components/SignalSummaryCard';
@@ -18,6 +18,14 @@ import {
 } from '@/components/ui/Primitives';
 import { hasTowerApisConfigured } from '@/config';
 import { deviceInfoModule } from '@/native/SignalTraceNative';
+import {
+  ensureNotificationPermission,
+  getWatchStatus,
+  isBackgroundWatchSupported,
+  startBackgroundWatch,
+  stopBackgroundWatch,
+} from '@/services/backgroundWatch';
+import { shareLog } from '@/services/exportLog';
 import { ensureAndroidSignalPermissions } from '@/services/permissions';
 import { useSignalStore } from '@/store/useSignalStore';
 import { useTrafficStore } from '@/store/useTrafficStore';
@@ -44,6 +52,7 @@ export function CellularScreen(): React.JSX.Element {
   const loadPersisted = useSignalStore((state) => state.loadPersisted);
   const resetTowerBaseline = useSignalStore((state) => state.resetTowerBaseline);
   const clearEvents = useSignalStore((state) => state.clearEvents);
+  const mergeBackgroundEvents = useSignalStore((state) => state.mergeBackgroundEvents);
 
   const trafficLatest = useTrafficStore((state) => state.latest);
   const trafficSupported = useTrafficStore((state) => state.supported);
@@ -58,6 +67,11 @@ export function CellularScreen(): React.JSX.Element {
   const [segment, setSegment] = useState<CellularSegment>('live');
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [watchActive, setWatchActive] = useState(false);
+  const [watchBusy, setWatchBusy] = useState(false);
+  const [watchNotice, setWatchNotice] = useState<string | null>(null);
+  const [notificationsBlocked, setNotificationsBlocked] = useState(false);
+  const watchSupported = isBackgroundWatchSupported();
 
   // Prefer the most recent registered serving cell over trailing neighbor cells.
   const latest = useMemo(() => {
@@ -107,6 +121,12 @@ export function CellularScreen(): React.JSX.Element {
   useEffect(() => {
     void loadPersisted();
     void refreshUsageAccess();
+    void getWatchStatus().then((status) => {
+      setWatchActive(status.watching);
+      if (status.watching && !status.notificationsAllowed) {
+        setNotificationsBlocked(true);
+      }
+    });
   }, [loadPersisted, refreshUsageAccess]);
 
   // Refresh Usage Access state when returning from Android Settings.
@@ -114,12 +134,73 @@ export function CellularScreen(): React.JSX.Element {
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         void refreshUsageAccess();
+        void mergeBackgroundEvents();
+        void getWatchStatus().then((status) => setWatchActive(status.watching));
       }
     });
     return () => {
       sub.remove();
     };
-  }, [refreshUsageAccess]);
+  }, [refreshUsageAccess, mergeBackgroundEvents]);
+
+  // While the app is open, pull background-detected events into the log periodically.
+  useEffect(() => {
+    if (!watchActive) {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      void mergeBackgroundEvents();
+    }, 20_000);
+    return () => clearInterval(timer);
+  }, [watchActive, mergeBackgroundEvents]);
+
+  async function handleToggleWatch(): Promise<void> {
+    setWatchNotice(null);
+    setWatchBusy(true);
+    try {
+      if (watchActive) {
+        await stopBackgroundWatch();
+        setWatchActive(false);
+        setNotificationsBlocked(false);
+        return;
+      }
+      const granted = await ensureAndroidSignalPermissions();
+      if (!granted) {
+        setWatchNotice(
+          'Location permission is required for Background Watch to read the real serving cell. Grant it in App Settings.',
+        );
+        setNotificationsBlocked(true);
+        return;
+      }
+      const notificationsOk = await ensureNotificationPermission();
+      await startBackgroundWatch();
+      // Give the service a moment to enter the foreground before reading its state.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const status = await getWatchStatus();
+      setWatchActive(status.watching || status.enabled);
+      setNotificationsBlocked(!notificationsOk || !status.notificationsAllowed);
+      if (!notificationsOk) {
+        setWatchNotice(
+          'Background Watch is on, but notifications are blocked, so alerts will not appear. Allow notifications in App Settings. Detected events are still saved to the log below.',
+        );
+      }
+    } catch (error) {
+      setWatchActive(false);
+      setWatchNotice(
+        error instanceof Error ? `Could not start Background Watch: ${error.message}` : 'Could not start Background Watch.',
+      );
+    } finally {
+      setWatchBusy(false);
+    }
+  }
+
+  async function handleExportLog(): Promise<void> {
+    try {
+      await shareLog({ events, baseline });
+    } catch {
+      setWatchNotice('Could not open the share sheet.');
+    }
+  }
 
   async function handleStartScan(): Promise<void> {
     setPermissionError(null);
@@ -191,6 +272,7 @@ export function CellularScreen(): React.JSX.Element {
         latest={latest}
         isScanning={isScanning}
         downgradeActive={downgradeActive}
+        backgroundWatchActive={watchActive}
       />
 
       {permissionError ? (
@@ -283,6 +365,52 @@ export function CellularScreen(): React.JSX.Element {
 
       {segment === 'alerts' ? (
         <View style={styles.sectionStack}>
+          {Platform.OS === 'android' ? (
+            <Card style={styles.cardGap}>
+              <SectionHeader
+                title="BACKGROUND WATCH"
+                right={
+                  <Pill
+                    label={watchActive ? 'Active' : 'Off'}
+                    tone={watchActive ? 'accent' : 'neutral'}
+                    dot
+                    pulsing={watchActive}
+                  />
+                }
+              />
+              <Text style={type.body}>
+                Keeps checking the real serving cell about every 15 seconds while SignalTrace is
+                closed or the screen is off. It posts a local alert for 2G/3G downgrades after
+                4G/5G, unfamiliar cell IDs, and unexpected LAC/TAC changes, with an 8 minute
+                cooldown per alert. Events are merged into the detection log below.
+              </Text>
+              <Button
+                label={
+                  watchBusy
+                    ? 'Working…'
+                    : watchActive
+                      ? 'Turn Off Background Watch'
+                      : 'Turn On Background Watch'
+                }
+                variant={watchActive ? 'secondary' : 'primary'}
+                loading={watchBusy}
+                disabled={!watchSupported || watchBusy}
+                onPress={() => void handleToggleWatch()}
+              />
+              {!watchSupported ? (
+                <Text style={type.rowMeta}>Background Watch is not available in this build.</Text>
+              ) : null}
+              {watchNotice ? <Text style={styles.errorText}>{watchNotice}</Text> : null}
+              {notificationsBlocked ? (
+                <Button
+                  label="Open App Settings"
+                  variant="secondary"
+                  onPress={() => void Linking.openSettings()}
+                />
+              ) : null}
+            </Card>
+          ) : null}
+
           <Card style={styles.cardGap}>
             <SectionHeader
               title="2G DOWNGRADE GUARD"
@@ -340,6 +468,11 @@ export function CellularScreen(): React.JSX.Element {
               actionLabel={events.length > 0 ? 'Clear' : undefined}
               actionTone="bad"
               onAction={events.length > 0 ? () => void clearEvents() : undefined}
+            />
+            <Button
+              label="Share / Export Log"
+              variant="secondary"
+              onPress={() => void handleExportLog()}
             />
             {events.length === 0 ? (
               <Text style={type.body}>

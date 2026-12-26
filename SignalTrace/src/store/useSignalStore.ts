@@ -21,6 +21,7 @@ import {
   resolveAreaBucket,
 } from '@/services/towerBaseline';
 import { normalizeScore } from '@/utils/math';
+import { consumeBackgroundEvents, syncWatchBaseline } from '@/services/backgroundWatch';
 
 interface SignalStoreState {
   snapshots: ScanSnapshot[];
@@ -34,6 +35,8 @@ interface SignalStoreState {
   loadPersisted: () => Promise<void>;
   resetTowerBaseline: () => Promise<void>;
   clearEvents: () => Promise<void>;
+  /** Merge real events detected by the native Background Watch service into the log. */
+  mergeBackgroundEvents: () => Promise<number>;
 }
 
 let scanTimer: ReturnType<typeof setInterval> | undefined;
@@ -185,10 +188,27 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
     loadPersisted: async () => {
       const [events, baseline] = await Promise.all([loadDetectionEvents(), loadBaseline()]);
       set({ events, baseline: baselineStats(baseline) });
+      await get().mergeBackgroundEvents();
+    },
+    mergeBackgroundEvents: async () => {
+      const incoming = await consumeBackgroundEvents();
+      if (incoming.length === 0) {
+        return 0;
+      }
+      const existing = await loadDetectionEvents();
+      const seen = new Set(existing.map((e) => e.id));
+      const fresh = incoming.filter((e) => !seen.has(e.id));
+      if (fresh.length === 0) {
+        return 0;
+      }
+      const all = await appendDetectionEvents(fresh);
+      set({ events: all });
+      return fresh.length;
     },
     resetTowerBaseline: async () => {
       const stats = await resetBaseline();
       set({ baseline: stats });
+      await syncWatchBaseline();
     },
     clearEvents: async () => {
       await clearDetectionEvents();

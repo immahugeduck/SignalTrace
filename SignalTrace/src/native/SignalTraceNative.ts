@@ -87,6 +87,16 @@ export interface DeviceInfoModule {
   } | null>;
 }
 
+
+export interface SignalWatchModule {
+  startWatch(): Promise<boolean>;
+  stopWatch(): Promise<boolean>;
+  isWatching(): Promise<{ watching: boolean; enabled: boolean; notificationsAllowed: boolean }>;
+  syncBaseline(): Promise<{ knownTowers: number; groups: number }>;
+  /** JSON array of background-detected events; reading clears the native queue. */
+  consumeBackgroundEvents(): Promise<string>;
+}
+
 interface NativeModuleRegistry {
   SignalTraceCellScanner?: CellScannerModule;
   SignalTraceTraffic?: TrafficModule;
@@ -94,6 +104,7 @@ interface NativeModuleRegistry {
   SignalTraceOrientation?: OrientationModule;
   SignalTraceWifiScanner?: WifiScannerModule;
   SignalTraceDeviceInfo?: DeviceInfoModule;
+  SignalTraceWatch?: SignalWatchModule;
 }
 
 const modules = NativeModules as NativeModuleRegistry;
@@ -131,3 +142,5 @@ export function createOrientationEmitter(): NativeEventEmitter | undefined {
   }
   return new NativeEventEmitter(orientationModule as unknown as never);
 }
+
+export const signalWatchModule: SignalWatchModule | undefined = modules.SignalTraceWatch;
