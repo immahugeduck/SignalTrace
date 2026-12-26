@@ -244,11 +244,18 @@ class SignalWatchService : Service() {
         val knownTowers = baseline.towers
         val sameOperatorKnown = knownTowers.filter {
             serving.cid != null && it.cid == serving.cid &&
-                (serving.operator == null || it.operator == null || it.operator == serving.operator)
+                (serving.operator == null || it.operator == null || it.unknownOperator || it.operator == serving.operator)
         }
 
         // 2. Unfamiliar tower: CID never recorded in the saved baseline.
-        if (knownTowers.isNotEmpty() && serving.cid != null && sameOperatorKnown.isEmpty()) {
+        //    Only after the baseline is mature (>= BASELINE_MATURE_READINGS readings AND
+        //    >= BASELINE_MATURE_TOWERS distinct towers), matching towerBaseline.ts. Phones
+        //    normally hop between several nearby sectors right after install, so a
+        //    1-tower / 4-reading baseline must not raise "unfamiliar tower" warnings.
+        //    2G/3G downgrade alerts above are never gated by baseline maturity.
+        val baselineMature = baseline.totalReadings >= BASELINE_MATURE_READINGS &&
+            knownTowers.map { it.cid }.toSet().size >= BASELINE_MATURE_TOWERS
+        if (baselineMature && serving.cid != null && sameOperatorKnown.isEmpty()) {
             val opText = serving.operator?.let { ", operator ${it.replace('|', '-')}" } ?: ""
             events.add(
                 event(
@@ -259,6 +266,7 @@ class SignalWatchService : Service() {
                         "${knownTowers.size} tower record(s) in your saved local baseline.",
                     now,
                     "new_tower|${serving.operator}|${serving.cid}",
+                    serving,
                 ),
             )
         }
@@ -366,11 +374,21 @@ class SignalWatchService : Service() {
 
     // --------------------------------------------------------------- baseline
 
-    private data class KnownTower(val operator: String?, val cid: Long, val area: Int?)
-    private data class Baseline(val towers: List<KnownTower>, val operatorAreas: Map<String, Set<Int>>)
+    private data class KnownTower(
+        val operator: String?,
+        val cid: Long,
+        val area: Int?,
+        /** True when the tower was trusted from an event with no known operator (stored mcc -1). */
+        val unknownOperator: Boolean = false,
+    )
+    private data class Baseline(
+        val towers: List<KnownTower>,
+        val operatorAreas: Map<String, Set<Int>>,
+        val totalReadings: Int,
+    )
 
     private fun readBaseline(): Baseline {
-        val raw = prefs(this).getString(KEY_BASELINE, null) ?: return Baseline(emptyList(), emptyMap())
+        val raw = prefs(this).getString(KEY_BASELINE, null) ?: return Baseline(emptyList(), emptyMap(), 0)
         return try {
             val root = JSONObject(raw)
             val towers = mutableListOf<KnownTower>()
@@ -385,7 +403,14 @@ class SignalWatchService : Service() {
                     val mcc = if (t.has("mcc") && !t.isNull("mcc")) t.optInt("mcc") else null
                     val mnc = if (t.has("mnc") && !t.isNull("mnc")) t.optInt("mnc") else null
                     val area = if (t.has("lac") && !t.isNull("lac")) t.optInt("lac") else null
-                    towers.add(KnownTower(if (mcc != null && mnc != null) "$mcc|$mnc" else null, cid, area))
+                    towers.add(
+                        KnownTower(
+                            if (mcc != null && mnc != null) "$mcc|$mnc" else null,
+                            cid,
+                            area,
+                            mcc != null && mcc < 0,
+                        ),
+                    )
                 }
             }
             val operatorAreas = mutableMapOf<String, MutableSet<Int>>()
@@ -403,9 +428,9 @@ class SignalWatchService : Service() {
                     }
                 }
             }
-            Baseline(towers, operatorAreas)
+            Baseline(towers, operatorAreas, root.optInt("totalReadings", 0))
         } catch (_: Exception) {
-            Baseline(emptyList(), emptyMap())
+            Baseline(emptyList(), emptyMap(), 0)
         }
     }
 
@@ -418,7 +443,9 @@ class SignalWatchService : Service() {
         detail: String,
         timestamp: Long,
         cooldownKey: String,
-    ): JSONObject = JSONObject()
+        cell: Serving? = null,
+    ): JSONObject {
+        val obj = JSONObject()
         .put("id", "$timestamp-$kind-bg-${(Math.random() * 1_000_000).toInt()}")
         .put("timestamp", timestamp)
         .put("kind", kind)
@@ -427,9 +454,23 @@ class SignalWatchService : Service() {
         .put("detail", detail)
         .put("source", "background")
         .put("cooldownKey", cooldownKey)
+        if (cell != null) {
+            val c = JSONObject()
+            cell.cid?.let { c.put("cid", it) }
+            cell.mcc?.let { c.put("mcc", it) }
+            cell.mnc?.let { c.put("mnc", it) }
+            cell.area?.let {
+                c.put("area", it)
+                if (cell.radio == "LTE" || cell.radio == "NR") c.put("tac", it) else c.put("lac", it)
+            }
+            c.put("radio", cell.radio)
+            obj.put("cell", c)
+        }
+        return obj
+    }
 
-    @Synchronized
     private fun persistEvents(events: List<JSONObject>) {
+        synchronized(BACKGROUND_EVENTS_LOCK) {
         val p = prefs(this)
         val existing = try {
             JSONArray(p.getString(KEY_BACKGROUND_EVENTS, "[]") ?: "[]")
@@ -444,6 +485,7 @@ class SignalWatchService : Service() {
             merged.put(existing.get(i))
         }
         p.edit().putString(KEY_BACKGROUND_EVENTS, merged.toString()).commit()
+        }
     }
 
     @Synchronized
@@ -543,6 +585,16 @@ class SignalWatchService : Service() {
         const val KEY_BACKGROUND_EVENTS = "signaltrace.backgroundEvents.v1"
         private const val KEY_COOLDOWNS = "signaltrace.backgroundWatch.cooldowns"
         private const val KEY_ENABLED = "signaltrace.backgroundWatch.enabled"
+
+        /**
+         * Guards signaltrace.backgroundEvents.v1 so the service appending events and the
+         * JS bridge consuming (read + clear) them cannot interleave and lose events.
+         */
+        val BACKGROUND_EVENTS_LOCK = Any()
+
+        /** Keep in sync with BASELINE_MATURE_READINGS / BASELINE_MATURE_TOWERS in towerBaseline.ts. */
+        const val BASELINE_MATURE_READINGS = 10
+        const val BASELINE_MATURE_TOWERS = 2
 
         private const val POLL_INTERVAL_MS = 15_000L
         private const val CELL_UPDATE_TIMEOUT_MS = 4_000L

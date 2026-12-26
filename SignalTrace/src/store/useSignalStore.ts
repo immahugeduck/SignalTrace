@@ -16,15 +16,21 @@ import {
   clearDetectionEvents,
   loadBaseline,
   loadDetectionEvents,
+  cellMetadata,
   makeEvent,
+  trustTower,
+  updateDetectionEvent,
   resetBaseline,
   resolveAreaBucket,
 } from '@/services/towerBaseline';
 import { normalizeScore } from '@/utils/math';
 import { consumeBackgroundEvents, syncWatchBaseline } from '@/services/backgroundWatch';
+import { isUsableCellReading } from '@/services/cellIdentity';
 
 interface SignalStoreState {
   snapshots: ScanSnapshot[];
+  /** Usable cell readings from the most recent scan only (serving + neighbors). */
+  latestScan: ScanSnapshot[];
   isScanning: boolean;
   lastError?: string;
   events: DetectionEvent[];
@@ -35,6 +41,8 @@ interface SignalStoreState {
   loadPersisted: () => Promise<void>;
   resetTowerBaseline: () => Promise<void>;
   clearEvents: () => Promise<void>;
+  /** One-tap Trust tower: records the real cell from a new_tower event into the local baseline. */
+  trustTowerFromEvent: (eventId: string) => Promise<boolean>;
   /** Merge real events detected by the native Background Watch service into the log. */
   mergeBackgroundEvents: () => Promise<number>;
 }
@@ -49,7 +57,7 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
     }
     scanInFlight = true;
     try {
-      const currentReadings = await scanCellReadings();
+      const currentReadings = (await scanCellReadings()).filter(isUsableCellReading);
       const serving = pickServingCell(currentReadings);
 
       let baselineReasons: string[] = [];
@@ -73,6 +81,7 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
               'Never-before-seen cell ID',
               `CID ${serving.cid} (${serving.radioType}) is not in your local baseline for this area. ${assessment.reasons[0] ?? ''}`.trim(),
               serving.timestamp,
+              cellMetadata(serving),
             ),
           );
         }
@@ -84,6 +93,7 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
               'Unexpected LAC/TAC',
               `CID ${serving.cid}: ${assessment.reasons.find((r) => r.includes('LAC/TAC')) ?? 'LAC/TAC mismatch'}`,
               serving.timestamp,
+            cellMetadata(serving),
             ),
           );
         }
@@ -138,6 +148,7 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
       const stats = baselineStats(await loadBaseline());
       set((state) => ({
         snapshots: [...state.snapshots, ...enriched].slice(-250),
+        latestScan: enriched,
         lastError: undefined,
         baseline: stats,
         downgradeActive: monitor.downgradeActive,
@@ -157,6 +168,7 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
 
   return {
     snapshots: [],
+    latestScan: [],
     isScanning: false,
     events: [],
     baseline: { knownTowers: 0, groups: 0, totalReadings: 0 },
@@ -205,7 +217,28 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
       set({ events: all });
       return fresh.length;
     },
-    resetTowerBaseline: async () => {
+    trustTowerFromEvent: async (eventId) => {
+    await get().mergeBackgroundEvents();
+    const events = await loadDetectionEvents();
+    const event = events.find((e) => e.id === eventId);
+    if (!event || event.kind !== 'new_tower') {
+      return false;
+    }
+    const cell = event.cell ?? parseCellFromDetail(event.detail);
+    if (!cell || cell.cid == null) {
+      return false;
+    }
+    const stats = await trustTower(cell);
+    const updated = await updateDetectionEvent(eventId, {
+      trusted: true,
+      severity: 'info',
+      cell,
+    });
+    set({ events: updated, baseline: stats });
+    await syncWatchBaseline();
+    return true;
+  },
+  resetTowerBaseline: async () => {
       const stats = await resetBaseline();
       set({ baseline: stats });
       await syncWatchBaseline();
@@ -218,3 +251,32 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
 });
 
 export { resetDetectionMonitor };
+
+/**
+ * Fallback for events logged before cell metadata was stored: recover the real
+ * CID / radio / operator from the event detail text. Returns undefined when the
+ * text has no cell ID (never guesses values).
+ */
+export function parseCellFromDetail(detail: string): DetectionEvent['cell'] | undefined {
+  const cidMatch = /(?:Serving cell ID|CID)\s+(\d+)/i.exec(detail);
+  if (!cidMatch) {
+    return undefined;
+  }
+  const cell: NonNullable<DetectionEvent['cell']> = { cid: Number(cidMatch[1]) };
+  const radio = /\((2G\/GSM|3G\/WCDMA|3G\/CDMA|5G\/NR|GSM|CDMA|WCDMA|LTE|NR)\b/.exec(detail);
+  if (radio) {
+    const label = radio[1];
+    cell.radio =
+      label === '2G/GSM' ? 'GSM' : label === '3G/WCDMA' ? 'WCDMA' : label === '3G/CDMA' ? 'CDMA' : label === '5G/NR' ? 'NR' : label;
+  }
+  const op = /operator\s+(\d{3})-(\d{2,3})/.exec(detail);
+  if (op) {
+    cell.mcc = Number(op[1]);
+    cell.mnc = Number(op[2]);
+  }
+  const area = /LAC\/TAC\s+(\d+)/.exec(detail);
+  if (area) {
+    cell.area = Number(area[1]);
+  }
+  return cell;
+}

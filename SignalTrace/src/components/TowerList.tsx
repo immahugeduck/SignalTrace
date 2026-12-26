@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Card, ListRow, SectionHeader } from '@/components/ui/Primitives';
 import { colors, fmt, formatTime, qualityColor, space, type } from '@/theme';
 import { ScanSnapshot } from '@/types';
+import { distinctCellSnapshots } from '@/services/cellIdentity';
 import { classifySignalQuality } from '@/utils/signalQuality';
 
 interface TowerListProps {
@@ -16,13 +17,18 @@ export function TowerList({
   maxRows = 30,
   title = 'RECENT CELLS',
 }: TowerListProps): React.JSX.Element {
-  const rows = snapshots.slice(-maxRows).reverse();
+  // One row per distinct real cell/sector (newest reading), skipping placeholder entries,
+  // so repeated 5 s scans don't list the same tower dozens of times.
+  const distinct = distinctCellSnapshots(snapshots).sort(
+    (a, b) => b.reading.timestamp - a.reading.timestamp,
+  );
+  const rows = distinct.slice(0, maxRows);
 
   return (
     <Card style={styles.card}>
       <SectionHeader
         title={title}
-        right={<Text style={type.rowMeta}>{rows.length} shown</Text>}
+        right={<Text style={type.rowMeta}>{rows.length} distinct</Text>}
       />
       {rows.length === 0 ? (
         <Text style={type.body}>

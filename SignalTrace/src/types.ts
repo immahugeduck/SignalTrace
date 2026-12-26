@@ -265,6 +265,21 @@ export interface DetectionEvent {
   severity: DetectionSeverity;
   title: string;
   detail: string;
+  /** Real serving-cell identity captured with the event (used by Trust tower). */
+  cell?: DetectionEventCell;
+  /** True after the user tapped Trust tower for this new_tower event. */
+  trusted?: boolean;
+}
+
+export interface DetectionEventCell {
+  cid?: number;
+  mcc?: number;
+  mnc?: number;
+  /** LAC (2G/3G) or TAC (LTE/NR). */
+  area?: number;
+  lac?: number;
+  tac?: number;
+  radio?: string;
 }
 
 export interface BaselineTowerEntry {

@@ -94,8 +94,8 @@ class SignalWatchModule(private val reactContext: ReactApplicationContext) :
 
     /** Returns background-detected events (newest first) as a JSON array string and clears them. */
     @ReactMethod
-    @Synchronized
     fun consumeBackgroundEvents(promise: Promise) {
+        synchronized(SignalWatchService.BACKGROUND_EVENTS_LOCK) {
         try {
             val prefs = SignalWatchService.prefs(reactContext)
             val raw = prefs.getString(SignalWatchService.KEY_BACKGROUND_EVENTS, "[]") ?: "[]"
@@ -109,6 +109,7 @@ class SignalWatchModule(private val reactContext: ReactApplicationContext) :
             promise.resolve(parsed.toString())
         } catch (error: Exception) {
             promise.reject("BACKGROUND_EVENTS_FAILED", error.message, error)
+        }
         }
     }
 

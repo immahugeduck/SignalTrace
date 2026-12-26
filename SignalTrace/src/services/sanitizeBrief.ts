@@ -11,6 +11,7 @@ import {
   DetectionEvent,
 } from '@/types';
 import { summarizeSpeedRuns } from '@/services/speedHistory';
+import { distinctCellReadings, distinctRadios } from '@/services/cellIdentity';
 
 export interface SanitizedBriefPayload {
   schemaVersion: 3;
@@ -21,6 +22,7 @@ export interface SanitizedBriefPayload {
     countsByKind: Record<string, number>;
   };
   cells: {
+    /** Distinct usable cells/sectors in the latest scan (not accumulated scan history). */
     count: number;
     radios: string[];
     ghostFlagCount: number;
@@ -78,7 +80,8 @@ export function sanitizeBriefInput(input: {
       ssidCounts.set(ap.ssid, (ssidCounts.get(ap.ssid) ?? 0) + 1);
     }
   }
-  const rsrps = input.cells
+  const distinctCells = distinctCellReadings(input.cells);
+  const rsrps = distinctCells
     .map((c) => c.rsrp)
     .filter((n): n is number => typeof n === 'number');
 
@@ -96,8 +99,8 @@ export function sanitizeBriefInput(input: {
       }, {}),
     },
     cells: {
-      count: input.cells.length,
-      radios: [...new Set(input.cells.map((c) => c.radioType))],
+      count: distinctCells.length,
+      radios: distinctRadios(distinctCells),
       ghostFlagCount: input.ghostFlagCount,
       strongestRsrp: rsrps.length ? Math.max(...rsrps) : undefined,
     },
@@ -152,7 +155,7 @@ export function localBrief(payload: SanitizedBriefPayload): string {
 
   return [
     'On-device brief (no raw identifiers left this phone).',
-    `Cells: ${payload.cells.count} visible, radios ${payload.cells.radios.join(', ') || 'none'}.`,
+    `Cells: ${payload.cells.count} distinct visible cell(s) in the latest scan, radios ${payload.cells.radios.join(', ') || 'none'}.`,
     payload.cells.ghostFlagCount
       ? `Ghost heuristics flagged ${payload.cells.ghostFlagCount} reading(s). That is a lead, not proof of a stingray.`
       : 'No ghost-tower heuristic flags in the current window.',

@@ -11,6 +11,15 @@ const BASELINE_KEY = 'signaltrace.towerBaseline.v1';
 const EVENTS_KEY = 'signaltrace.detectionEvents.v1';
 const MAX_EVENTS = 200;
 const BASELINE_MIN_READINGS = 3;
+/**
+ * Baseline maturity required before a never-before-seen serving cell is logged
+ * as a new_tower warning (foreground scans and Background Watch use the same
+ * rule). Phones normally hop between several sectors/cells of nearby towers, so
+ * a baseline must hold at least this many readings AND this many distinct
+ * towers. 2G/3G downgrade alerts are NOT gated by this.
+ */
+export const BASELINE_MATURE_READINGS = 10;
+export const BASELINE_MATURE_TOWERS = 2;
 const LOCATION_MAX_AGE_MS = 30 * 60 * 1000;
 // ~0.1 degree (~11 km lat) coarse area bucket.
 const AREA_DECIMALS = 1;
@@ -92,6 +101,16 @@ export async function appendDetectionEvents(events: DetectionEvent[]): Promise<D
   return memoryEvents;
 }
 
+export async function updateDetectionEvent(
+  id: string,
+  patch: Partial<DetectionEvent>,
+): Promise<DetectionEvent[]> {
+  const existing = await loadDetectionEvents();
+  memoryEvents = existing.map((e) => (e.id === id ? { ...e, ...patch, id: e.id } : e));
+  await writeJson(EVENTS_KEY, memoryEvents);
+  return memoryEvents;
+}
+
 export async function clearDetectionEvents(): Promise<void> {
   memoryEvents = [];
   if (deviceInfoModule) {
@@ -109,8 +128,9 @@ export function makeEvent(
   title: string,
   detail: string,
   timestamp = Date.now(),
+  cell?: DetectionEvent['cell'],
 ): DetectionEvent {
-  return {
+  const event: DetectionEvent = {
     id: `${timestamp}-${kind}-${Math.random().toString(36).slice(2, 8)}`,
     timestamp,
     kind,
@@ -118,6 +138,91 @@ export function makeEvent(
     title,
     detail,
   };
+  if (cell) {
+    event.cell = cell;
+  }
+  return event;
+}
+
+/** Captures the real identity of a serving cell for storage on a detection event. */
+export function cellMetadata(reading: CellReading): NonNullable<DetectionEvent['cell']> {
+  const cell: NonNullable<DetectionEvent['cell']> = { radio: reading.radioType };
+  if (reading.cid != null) cell.cid = reading.cid;
+  if (reading.mcc != null) cell.mcc = reading.mcc;
+  if (reading.mnc != null) cell.mnc = reading.mnc;
+  if (reading.lac != null) cell.lac = reading.lac;
+  if (reading.tac != null) cell.tac = reading.tac;
+  const area = reading.lac ?? reading.tac;
+  if (area != null) cell.area = area;
+  return cell;
+}
+
+export function isBaselineMature(b: TowerBaseline): boolean {
+  return b.totalReadings >= BASELINE_MATURE_READINGS && Object.keys(b.towers).length >= BASELINE_MATURE_TOWERS;
+}
+
+/**
+ * Trust tower: records a real cell the user confirmed as known into the local
+ * baseline, so neither foreground scans nor Background Watch flag it again.
+ */
+export async function trustTower(cell: NonNullable<DetectionEvent['cell']>): Promise<BaselineStats> {
+  const baseline = await loadBaseline();
+  if (cell.cid == null) {
+    return baselineStats(baseline);
+  }
+  const area = await resolveAreaBucket({
+    timestamp: Date.now(),
+    radioType: 'UNKNOWN',
+    lac: cell.lac ?? (cell.tac == null ? cell.area : undefined),
+    tac: cell.tac,
+  });
+  const mcc = cell.mcc;
+  const mnc = cell.mnc;
+  const already = Object.values(baseline.towers).some(
+    (t) =>
+      t.cid === cell.cid &&
+      (mcc == null || t.mcc === mcc) &&
+      (mnc == null || t.mnc === mnc),
+  );
+  if (!already) {
+    const now = Date.now();
+    const lac = cell.lac ?? cell.tac ?? cell.area;
+    // Operator unknown (older events): reuse the operator of an existing group when there is exactly one.
+    let opMcc = mcc;
+    let opMnc = mnc;
+    if (opMcc == null || opMnc == null) {
+      const groups = Object.values(baseline.groups);
+      const ops = new Set(groups.map((g) => `${g.mcc}|${g.mnc}`));
+      if (ops.size === 1) {
+        const [only] = [...ops];
+        opMcc = Number(only.split('|')[0]);
+        opMnc = Number(only.split('|')[1]);
+      }
+    }
+    const gKey = `${area}|${opMcc}|${opMnc}`;
+    const tKey = `${gKey}|${cell.cid}`;
+    baseline.towers[tKey] = {
+      key: tKey,
+      mcc: opMcc ?? -1,
+      mnc: opMnc ?? -1,
+      area,
+      lac,
+      cid: cell.cid,
+      firstSeenAt: now,
+      lastSeenAt: now,
+      seenCount: 1,
+    };
+    if (opMcc != null && opMnc != null) {
+      const g = baseline.groups[gKey] ?? { area, mcc: opMcc, mnc: opMnc, seenCount: 0, lacs: {} };
+      if (lac != null) {
+        g.lacs[String(lac)] = (g.lacs[String(lac)] ?? 0) + 1;
+      }
+      baseline.groups[gKey] = g;
+    }
+    baseline.updatedAt = now;
+    await writeJson(BASELINE_KEY, baseline);
+  }
+  return baselineStats(baseline);
 }
 
 /** Coarse area bucket from the cached device location, or a LAC/TAC bucket, or 'unknown'. */
@@ -173,13 +278,15 @@ export async function assessAndRecordBaseline(
   const tKey = towerKey(reading, area);
   const group = baseline.groups[gKey];
   const lac = reading.lac ?? reading.tac;
+  // mcc < 0 marks a tower trusted from an event whose operator was unknown.
   const knownAnywhere = Object.values(baseline.towers).some(
-    (t) => t.mcc === reading.mcc && t.mnc === reading.mnc && t.cid === reading.cid,
+    (t) => t.cid === reading.cid && (t.mcc < 0 || (t.mcc === reading.mcc && t.mnc === reading.mnc)),
   );
 
   if (group && group.seenCount >= BASELINE_MIN_READINGS) {
     result.baselineReady = true;
-    if (!knownAnywhere) {
+    // Only warn about a new cell once the baseline is mature (>= 10 readings and >= 2 distinct towers).
+    if (!knownAnywhere && isBaselineMature(baseline)) {
       result.newTower = true;
       result.reasons.push(
         `New cell ID never seen in your local baseline for this area/operator (${group.seenCount} baseline readings).`,

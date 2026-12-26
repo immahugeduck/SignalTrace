@@ -86,6 +86,28 @@ export async function syncWatchBaseline(): Promise<void> {
   }
 }
 
+const num = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+
+/** Keeps only real numeric cell identity fields written by the native watch. */
+function parseCell(raw: unknown): DetectionEvent['cell'] | undefined {
+  if (typeof raw !== 'object' || raw === null) {
+    return undefined;
+  }
+  const c = raw as Record<string, unknown>;
+  const cell: NonNullable<DetectionEvent['cell']> = {};
+  for (const key of ['cid', 'mcc', 'mnc', 'area', 'lac', 'tac'] as const) {
+    const v = num(c[key]);
+    if (v != null) {
+      cell[key] = v;
+    }
+  }
+  if (typeof c.radio === 'string' && c.radio.length > 0) {
+    cell.radio = c.radio;
+  }
+  return cell.cid != null ? cell : undefined;
+}
+
 function parseEvents(raw: string): DetectionEvent[] {
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -101,14 +123,21 @@ function parseEvents(raw: string): DetectionEvent[] {
           KINDS.includes(e.kind as DetectionEventKind) &&
           SEVERITIES.includes(e.severity as DetectionSeverity),
       )
-      .map((e) => ({
-        id: e.id as string,
-        timestamp: e.timestamp as number,
-        kind: e.kind as DetectionEventKind,
-        severity: e.severity as DetectionSeverity,
-        title: typeof e.title === 'string' ? e.title : 'Background watch event',
-        detail: typeof e.detail === 'string' ? e.detail : '',
-      }));
+      .map((e) => {
+        const event: DetectionEvent = {
+          id: e.id as string,
+          timestamp: e.timestamp as number,
+          kind: e.kind as DetectionEventKind,
+          severity: e.severity as DetectionSeverity,
+          title: typeof e.title === 'string' ? e.title : 'Background watch event',
+          detail: typeof e.detail === 'string' ? e.detail : '',
+        };
+        const cell = parseCell(e.cell);
+        if (cell) {
+          event.cell = cell;
+        }
+        return event;
+      });
   } catch {
     return [];
   }

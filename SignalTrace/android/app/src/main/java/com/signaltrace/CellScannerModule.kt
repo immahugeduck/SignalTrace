@@ -107,14 +107,59 @@ class CellScannerModule(reactContext: ReactApplicationContext) :
 
     private fun encodeCellInfoList(cellInfoList: List<CellInfo>): WritableArray {
         val result = Arguments.createArray()
-        val neighborCount = cellInfoList.count { !it.isRegistered }
 
+        // Drop unavailable / identity-less entries, then keep one row per distinct
+        // cell or sector (allCellInfo can repeat cached neighbor rows).
+        val mapped = LinkedHashMap<String, WritableMap>()
         for (info in cellInfoList) {
             val map = mapCellInfo(info) ?: continue
+            if (!isUsableCell(map)) continue
+            val key = cellKey(map)
+            val existing = mapped[key]
+            // Prefer the registered (serving) copy when the same cell appears twice.
+            if (existing == null || (!existing.getBoolean("registered") && map.getBoolean("registered"))) {
+                mapped[key] = map
+            }
+        }
+
+        val neighborCount = mapped.values.count { !it.getBoolean("registered") }
+        for (map in mapped.values) {
             map.putInt("neighboringCellCount", neighborCount)
             result.pushMap(map)
         }
         return result
+    }
+
+    private fun hasKey(map: WritableMap, key: String): Boolean =
+        map.hasKey(key) && !map.isNull(key)
+
+    /** Usable = identifies a real cell, or reports a known radio with a measured signal. */
+    private fun isUsableCell(map: WritableMap): Boolean {
+        val identity = listOf("cid", "pci", "arfcn", "lac", "tac").any { hasKey(map, it) }
+        if (identity) return true
+        val signal = listOf("rsrp", "rssi", "rsrq", "sinr").any { hasKey(map, it) }
+        return signal && map.getString("radioType") != null
+    }
+
+    /** LTE/GSM/WCDMA/CDMA ids are Int; NR NCI is Double. */
+    private fun numberString(map: WritableMap, key: String): String =
+        try {
+            map.getInt(key).toString()
+        } catch (_: Exception) {
+            try {
+                map.getDouble(key).toLong().toString()
+            } catch (_: Exception) {
+                "?"
+            }
+        }
+
+    private fun cellKey(map: WritableMap): String {
+        fun v(key: String): String =
+            if (!hasKey(map, key)) "?" else numberString(map, key)
+        val op = "${v("mcc")}-${v("mnc")}"
+        if (hasKey(map, "cid")) return "$op|cid:${v("cid")}"
+        val area = if (hasKey(map, "tac")) v("tac") else v("lac")
+        return "$op|${map.getString("radioType")}|pci:${v("pci")}|arfcn:${v("arfcn")}|area:$area|${map.getBoolean("registered")}"
     }
 
     private fun mapCellInfo(info: CellInfo): WritableMap? {

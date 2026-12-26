@@ -29,6 +29,8 @@ import { shareLog } from '@/services/exportLog';
 import { ensureAndroidSignalPermissions } from '@/services/permissions';
 import { useSignalStore } from '@/store/useSignalStore';
 import { useTrafficStore } from '@/store/useTrafficStore';
+import { useNetworkStore } from '@/store/useNetworkStore';
+import { parseCellFromDetail } from '@/store/useSignalStore';
 import { colors, formatTime, primitives, radius, space, tnum, type } from '@/theme';
 import { DetectionEvent } from '@/types';
 
@@ -53,6 +55,7 @@ export function CellularScreen(): React.JSX.Element {
   const resetTowerBaseline = useSignalStore((state) => state.resetTowerBaseline);
   const clearEvents = useSignalStore((state) => state.clearEvents);
   const mergeBackgroundEvents = useSignalStore((state) => state.mergeBackgroundEvents);
+  const trustTowerFromEvent = useSignalStore((state) => state.trustTowerFromEvent);
 
   const trafficLatest = useTrafficStore((state) => state.latest);
   const trafficSupported = useTrafficStore((state) => state.supported);
@@ -68,6 +71,7 @@ export function CellularScreen(): React.JSX.Element {
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [watchActive, setWatchActive] = useState(false);
+  const [trustingId, setTrustingId] = useState<string | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
   const [watchNotice, setWatchNotice] = useState<string | null>(null);
   const [notificationsBlocked, setNotificationsBlocked] = useState(false);
@@ -194,9 +198,28 @@ export function CellularScreen(): React.JSX.Element {
     }
   }
 
+  async function handleTrustTower(event: DetectionEvent): Promise<void> {
+    setTrustingId(event.id);
+    try {
+      const ok = await trustTowerFromEvent(event.id);
+      if (!ok) {
+        setWatchNotice('Could not trust this tower: the alert does not include a real cell ID.');
+      }
+    } finally {
+      setTrustingId(null);
+    }
+  }
+
   async function handleExportLog(): Promise<void> {
     try {
-      await shareLog({ events, baseline });
+      await mergeBackgroundEvents();
+      const signal = useSignalStore.getState();
+      await shareLog({
+        events: signal.events,
+        baseline: signal.baseline,
+        anomalies: useTrafficStore.getState().anomalies,
+        findings: useNetworkStore.getState().findings,
+      });
     } catch {
       setWatchNotice('Could not open the share sheet.');
     }
@@ -382,7 +405,9 @@ export function CellularScreen(): React.JSX.Element {
                 Keeps checking the real serving cell about every 15 seconds while SignalTrace is
                 closed or the screen is off. It posts a local alert for 2G/3G downgrades after
                 4G/5G, unfamiliar cell IDs, and unexpected LAC/TAC changes, with an 8 minute
-                cooldown per alert. Events are merged into the detection log below.
+                cooldown per alert. Events are merged into the detection log below. Unfamiliar-tower
+                alerts wait until your baseline is mature (at least 10 readings and 2 distinct
+                towers); 2G/3G downgrade alerts are active right away.
               </Text>
               <Button
                 label={
@@ -450,9 +475,9 @@ export function CellularScreen(): React.JSX.Element {
               <StatTile label="Readings" value={String(baseline.totalReadings)} />
             </View>
             <Text style={type.body}>
-              {baseline.totalReadings >= 3
-                ? 'On-device baseline is active. Never-before-seen cell IDs or LAC/TAC shifts in familiar areas are logged below.'
-                : 'Keep scanning in familiar areas to establish a baseline (at least 3 readings per area/operator).'}
+              {baseline.totalReadings >= 10 && baseline.knownTowers >= 2
+                ? 'Baseline is mature. Never-before-seen cell IDs or LAC/TAC shifts in familiar areas are logged below.'
+                : 'Learning your normal towers. Unfamiliar-tower alerts start once the baseline is mature: at least 10 readings and 2 distinct towers. Phones normally hop between nearby sectors, so early alerts would be noise. 2G/3G downgrade alerts are active during learning.'}
             </Text>
             {baseline.updatedAt ? (
               <Text style={[type.rowMeta, tnum]}>
@@ -486,7 +511,14 @@ export function CellularScreen(): React.JSX.Element {
                     style={[styles.eventRow, index === 0 ? styles.eventRowFirst : undefined]}
                   >
                     <View
-                      style={[styles.eventDot, { backgroundColor: EVENT_COLORS[event.severity] }]}
+                      style={[
+                        styles.eventDot,
+                        {
+                          backgroundColor: event.trusted
+                            ? colors.accent
+                            : EVENT_COLORS[event.severity],
+                        },
+                      ]}
                     />
                     <View style={styles.eventMain}>
                       <View style={primitives.rowBetween}>
@@ -496,6 +528,20 @@ export function CellularScreen(): React.JSX.Element {
                         <Text style={[type.rowMeta, tnum]}>{formatTime(event.timestamp)}</Text>
                       </View>
                       <Text style={type.body}>{event.detail}</Text>
+                      {event.kind === 'new_tower' ? (
+                        event.trusted ? (
+                          <Text style={styles.trustedText}>Trusted · saved to your local baseline</Text>
+                        ) : (event.cell?.cid ?? parseCellFromDetail(event.detail)?.cid) != null ? (
+                          <Button
+                            label={trustingId === event.id ? 'Saving…' : 'Trust tower'}
+                            variant="secondary"
+                            loading={trustingId === event.id}
+                            disabled={trustingId != null}
+                            onPress={() => void handleTrustTower(event)}
+                            accessibilityLabel="Trust this tower and add it to the local baseline"
+                          />
+                        ) : null
+                      ) : null}
                     </View>
                   </View>
                 ))}
@@ -574,5 +620,10 @@ const styles = StyleSheet.create({
   eventMain: {
     flex: 1,
     gap: 3,
+  },
+  trustedText: {
+    color: colors.accentText,
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

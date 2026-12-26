@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { shareLog } from '@/services/exportLog';
+import { distinctCellSnapshots } from '@/services/cellIdentity';
 import { Icon, IconName } from '@/components/ui/Icons';
 import { Button, Card, EmptyState, Pill, PillTone, Sheet } from '@/components/ui/Primitives';
 import { appConfig } from '@/config';
@@ -40,7 +41,7 @@ function buildGroupedCards(payload: SanitizedBriefPayload): BriefGroupCard[] {
       badgeLabel: payload.cells.ghostFlagCount > 0 ? `${payload.cells.ghostFlagCount} lead(s)` : 'Clear',
       badgeTone: payload.cells.ghostFlagCount > 0 ? 'warn' : 'good',
       lines: [
-        `${payload.cells.count} visible cell(s) · Radios: ${payload.cells.radios.join(', ') || 'none'}`,
+        `${payload.cells.count} distinct cell(s) in latest scan · Radios: ${payload.cells.radios.join(', ') || 'none'}`,
         payload.cells.strongestRsrp != null
           ? `Strongest RSRP: ${payload.cells.strongestRsrp} dBm`
           : 'Strongest RSRP: —',
@@ -155,11 +156,15 @@ function useBriefRunner() {
   const run = async () => {
     setBusy(true);
     try {
-      const snapshots = useSignalStore.getState().snapshots;
+      // Pull in any events the native Background Watch logged before counting detections.
+      await useSignalStore.getState().mergeBackgroundEvents();
+      // Latest scan only: the snapshot history accumulates every 5 s scan.
+      const latestScan = useSignalStore.getState().latestScan;
       const netState = useNetworkStore.getState();
       const nextPayload = sanitizeBriefInput({
-        cells: snapshots.map((s) => s.reading),
-        ghostFlagCount: snapshots.filter((s) => s.ghostAssessment.isLikelyGhost).length,
+        cells: latestScan.map((s) => s.reading),
+        ghostFlagCount: distinctCellSnapshots(latestScan).filter((s) => s.ghostAssessment.isLikelyGhost)
+          .length,
         wifi: useWifiStore.getState().accessPoints,
         ble: useBleStore.getState().devices,
         anomalies: useTrafficStore.getState().anomalies,
@@ -349,12 +354,18 @@ export function BriefSheet({ visible, onClose }: BriefSheetProps): React.JSX.Ele
             label="Share / Export Log"
             variant="secondary"
             onPress={() =>
-              void shareLog({
-                events: useSignalStore.getState().events,
-                baseline: useSignalStore.getState().baseline,
-                brief: brief.payload ?? undefined,
-                briefText: brief.remoteText,
-              }).catch(() => undefined)
+              void (async () => {
+                // Include background-detected events that have not been merged yet.
+                await useSignalStore.getState().mergeBackgroundEvents();
+                await shareLog({
+                  events: useSignalStore.getState().events,
+                  baseline: useSignalStore.getState().baseline,
+                  brief: brief.payload ?? undefined,
+                  briefText: brief.remoteText,
+                  anomalies: useTrafficStore.getState().anomalies,
+                  findings: useNetworkStore.getState().findings,
+                });
+              })().catch(() => undefined)
             }
             style={styles.footerButton}
           />
