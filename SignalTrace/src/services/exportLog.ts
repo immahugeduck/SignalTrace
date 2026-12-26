@@ -1,4 +1,6 @@
 import { Share } from 'react-native';
+import { useNetworkStore } from '@/store/useNetworkStore';
+import { useTrafficStore } from '@/store/useTrafficStore';
 import { BaselineStats, DetectionEvent, NetworkFinding, TrafficAnomaly } from '@/types';
 import { SanitizedBriefPayload } from '@/services/sanitizeBrief';
 
@@ -103,8 +105,15 @@ export function buildExportText({ events, baseline, brief, briefText, anomalies,
 }
 
 export async function shareLog(input: ExportInput): Promise<void> {
+  // Always include the real traffic anomalies and network findings recorded on this phone,
+  // even if a caller forgets to pass them, so the export can never silently drop them.
+  const complete: ExportInput = {
+    ...input,
+    anomalies: input.anomalies ?? useTrafficStore.getState().anomalies,
+    findings: input.findings ?? useNetworkStore.getState().findings,
+  };
   await Share.share(
-    { title: 'SignalTrace log', message: buildExportText(input) },
+    { title: 'SignalTrace log', message: buildExportText(complete) },
     { dialogTitle: 'Share / Export SignalTrace log' },
   );
 }

@@ -3,6 +3,8 @@ import { wifiScannerModule } from '@/native/SignalTraceNative';
 import { ensureWifiPermissions } from '@/services/permissions';
 import { WifiAccessPoint } from '@/types';
 
+const WIFI_SCAN_JS_TIMEOUT_MS = 20_000;
+
 function tail(bssid: string): string {
   const parts = bssid.split(':');
   return parts.slice(-2).join(':').toLowerCase();
@@ -39,7 +41,22 @@ export const useWifiStore = create<WifiState>((set, get) => ({
 
     set({ scanning: true, error: undefined });
     try {
-      const raw = await wifiScannerModule.scanWifi();
+      // The native scanner resolves within 12 s (cached results on timeout); this JS guard
+      // makes sure the Scan button can never stay stuck on "Scanning…" if the bridge never answers.
+      let guard: ReturnType<typeof setTimeout> | null = null;
+      const raw = await Promise.race([
+        wifiScannerModule.scanWifi(),
+        new Promise<never>((_, reject) => {
+          guard = setTimeout(
+            () => reject(new Error('Wi-Fi scan timed out. Make sure Wi-Fi and Location are on, then try again.')),
+            WIFI_SCAN_JS_TIMEOUT_MS,
+          );
+        }),
+      ]).finally(() => {
+        if (guard) {
+          clearTimeout(guard);
+        }
+      });
       const accessPoints: WifiAccessPoint[] = raw.map((ap) => ({
         ssid: ap.ssid,
         bssid: ap.bssid,

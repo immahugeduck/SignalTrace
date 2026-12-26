@@ -115,7 +115,12 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
     activeController = controller;
 
     const finalState = await runSpeedTest(
-      (progress) => set({ speedProgress: progress }),
+      (progress) => {
+        // Ignore late updates from a run that was cancelled or replaced.
+        if (activeController === controller) {
+          set({ speedProgress: progress });
+        }
+      },
       controller.signal,
     );
 
