@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Button, Card, Pill, SectionHeader } from '@/components/ui/Primitives';
-import { deviceInfoModule } from '@/native/SignalTraceNative';
-import { ApiKeyName, keySource, useApiKeyStore } from '@/services/apiKeys';
+import { ApiKeyName, keySource, useApiKeyStore, validateMapboxPublicToken } from '@/services/apiKeys';
 import { colors, primitives, space, type } from '@/theme';
 
 interface KeyFieldProps {
@@ -10,9 +9,13 @@ interface KeyFieldProps {
   label: string;
   helper: string;
   placeholder: string;
+  /** Optional validator; return an error message to refuse saving. */
+  validate?: (value: string) => string | null;
+  /** Badge shown when nothing is saved (defaults to 'Not set'). */
+  emptyBadge?: string;
 }
 
-function KeyField({ name, label, helper, placeholder }: KeyFieldProps): React.JSX.Element {
+function KeyField({ name, label, helper, placeholder, validate, emptyBadge }: KeyFieldProps): React.JSX.Element {
   const saved = useApiKeyStore((s) => s.saved);
   const saveKey = useApiKeyStore((s) => s.saveKey);
   const clearKey = useApiKeyStore((s) => s.clearKey);
@@ -27,11 +30,16 @@ function KeyField({ name, label, helper, placeholder }: KeyFieldProps): React.JS
       ? { label: 'Saved locally', tone: 'good' as const }
       : source === 'build'
         ? { label: 'Build key', tone: 'accent' as const }
-        : { label: 'Not set', tone: 'neutral' as const };
+        : { label: emptyBadge ?? 'Not set', tone: 'neutral' as const };
 
   async function onSave(): Promise<void> {
     if (!draft.trim()) {
       setMessage('Enter a key before saving.');
+      return;
+    }
+    const invalid = validate?.(draft) ?? null;
+    if (invalid) {
+      setMessage(invalid);
       return;
     }
     setBusy(true);
@@ -120,26 +128,9 @@ function KeyField({ name, label, helper, placeholder }: KeyFieldProps): React.JS
 /** On-device API key settings (Device tab). Keys stay on this phone and never enter exports. */
 export function ApiKeysCard(): React.JSX.Element {
   const load = useApiKeyStore((s) => s.load);
-  const [mapsConfigured, setMapsConfigured] = useState<boolean | null>(null);
 
   useEffect(() => {
     void load();
-    let mounted = true;
-    if (!deviceInfoModule) {
-      setMapsConfigured(false);
-      return;
-    }
-    deviceInfoModule
-      .isMapsApiKeyConfigured()
-      .then((ok) => {
-        if (mounted) setMapsConfigured(ok);
-      })
-      .catch(() => {
-        if (mounted) setMapsConfigured(false);
-      });
-    return () => {
-      mounted = false;
-    };
   }, [load]);
 
   return (
@@ -168,22 +159,17 @@ export function ApiKeysCard(): React.JSX.Element {
 
       <View style={primitives.divider} />
 
-      <View style={styles.field}>
-        <View style={primitives.rowBetween}>
-          <Text style={type.rowTitle}>Google Maps (tower map)</Text>
-          <Pill
-            label={mapsConfigured === null ? 'Checking' : mapsConfigured ? 'In build' : 'Not in build'}
-            tone={mapsConfigured ? 'good' : 'neutral'}
-          />
-        </View>
-        <Text style={type.rowMeta}>
-          The tower map uses the Android Google Maps SDK, which reads MAPS_API_KEY from the app
-          manifest when the APK is built. Android cannot swap that key at runtime, so there is no
-          on-device field for it. Public builds ship without it and the tower map shows resolved
-          coordinates as a list instead. To enable the map, build locally with
-          -PMAPS_API_KEY=your_key.
-        </Text>
-      </View>
+      <KeyField
+        name="mapbox"
+        label="Mapbox Public Token (pk.)"
+        helper="Optional. The tower map works out of the box with a free dark map and no key. To use Mapbox Dark or Satellite styles, paste a public token starting with pk. from account.mapbox.com → Tokens. Never paste a secret sk. token."
+        placeholder="Paste Mapbox public token (pk.…)"
+        emptyBadge="Optional — using free dark map"
+        validate={(value) => {
+          const result = validateMapboxPublicToken(value);
+          return result.ok ? null : result.error;
+        }}
+      />
     </Card>
   );
 }

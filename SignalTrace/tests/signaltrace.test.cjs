@@ -110,3 +110,92 @@ test('api keys: saved locally, resolved at runtime, cleared, never exported', as
   await store.clearKey('wigle');
   assert.equal(K.hasAnyTowerApiKey(K.useApiKeyStore.getState().saved), false);
 });
+
+const M = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/towerMapData.js');
+const H = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/towerMapHtml.js');
+
+test('mapbox token: accepts public pk., rejects secret sk. and junk', async () => {
+  assert.equal(K.validateMapboxPublicToken('pk.eyJ1IjoiYWJjIn0.signature123').ok, true);
+  const sk = K.validateMapboxPublicToken('  sk.eyJ1IjoiYWJjIn0.secretsecret ');
+  assert.equal(sk.ok, false);
+  assert.equal(sk.error, 'Use a public `pk.` token, not a secret `sk.` token.');
+  assert.equal(K.validateMapboxPublicToken('SK.abcdef').ok, false);
+  assert.equal(K.validateMapboxPublicToken('hello').ok, false);
+  assert.equal(K.validateMapboxPublicToken('pk.<script>alert(1)</script>').ok, false);
+  assert.equal(K.validateMapboxPublicToken('').ok, false);
+
+  const store = K.useApiKeyStore.getState();
+  await assert.rejects(() => store.saveKey('mapbox', 'sk.eyJ1IjoiYWJjIn0.secretsecret'), /not a secret/);
+  assert.equal(__storage.has('signaltrace.apiKey.mapbox.v1'), false);
+  await store.saveKey('mapbox', 'pk.eyJ1IjoiYWJjIn0.signature123');
+  assert.equal(await K.getMapboxPublicToken(), 'pk.eyJ1IjoiYWJjIn0.signature123');
+  assert.equal(K.keySource('mapbox', K.useApiKeyStore.getState().saved), 'device');
+
+  const exported = buildExportText({ events: [], baseline: { knownTowers: 0, groups: 0, totalReadings: 0 }, anomalies: [], findings: [] });
+  assert.ok(!exported.includes('pk.eyJ1IjoiYWJjIn0.signature123'));
+  assert.ok(!exported.toLowerCase().includes('mapbox'));
+  await store.clearKey('mapbox');
+  assert.equal(await K.getMapboxPublicToken(), '');
+});
+
+function snap(reading, tower, ghost = false) {
+  return {
+    reading,
+    tower,
+    towerLookupStatus: tower ? 'resolved' : 'not_configured',
+    ghostAssessment: { score: ghost ? 80 : 0, isLikelyGhost: ghost, reasons: [] },
+  };
+}
+
+test('tower map model: plots only real coordinates and classifies towers', () => {
+  const t = 1000;
+  const towerA = { cid: 135582231, mcc: 311, mnc: 480, latitude: 39.64, longitude: -86.86, source: 'OpenCellID', firstSeenAt: t, lastSeenAt: t, confidence: 1, rangeMeters: 1500 };
+  const towerB = { cid: 58669058, mcc: 311, mnc: 480, latitude: 39.66, longitude: -86.84, source: 'WiGLE', firstSeenAt: t, lastSeenAt: t, confidence: 1 };
+  const towerC = { cid: 135582236, mcc: 311, mnc: 480, latitude: 39.641, longitude: -86.861, source: 'OpenCellID', firstSeenAt: t, lastSeenAt: t, confidence: 1 };
+  const snapshots = [
+    snap({ timestamp: t, radioType: 'LTE', registered: true, mcc: 311, mnc: 480, tac: 1, cid: 135582231, rsrp: -110 }, towerA),
+    snap({ timestamp: t + 1, radioType: 'LTE', registered: false, mcc: 311, mnc: 480, tac: 1, cid: 58669058 }, towerB),
+    snap({ timestamp: t + 2, radioType: 'LTE', registered: false, mcc: 311, mnc: 480, tac: 1, cid: 135582236 }, towerC, true),
+    // No coordinates -> not plotted, never invented.
+    snap({ timestamp: t + 3, radioType: 'LTE', registered: false, mcc: 311, mnc: 480, tac: 1, cid: 999 }, undefined),
+    // Later reading of serving cell without lookup keeps earlier real coordinates.
+    snap({ timestamp: t + 4, radioType: 'LTE', registered: true, mcc: 311, mnc: 480, tac: 1, cid: 135582231, rsrp: -112 }, undefined),
+  ];
+  const baselineTowers = [{ key: 'k', mcc: 311, mnc: 480, area: 'lac:1', cid: 135582231, firstSeenAt: t, lastSeenAt: t, seenCount: 5 }];
+  const events = [{ id: 'e1', timestamp: t, kind: 'new_tower', severity: 'warning', title: 'x', detail: 'y', cell: { cid: 58669058, mcc: 311, mnc: 480 } }];
+  const model = M.buildTowerMapModel({ snapshots, baselineTowers, events, user: { latitude: 39.65, longitude: -86.85 } });
+  assert.equal(model.features.length, 3);
+  assert.equal(model.unresolvedCells, 1);
+  const byCid = Object.fromEntries(model.features.map((f) => [f.cid, f]));
+  assert.equal(byCid[135582231].serving, true);
+  assert.equal(byCid[135582231].status, 'trusted');
+  assert.equal(byCid[135582231].enodeb, Math.floor(135582231 / 256));
+  assert.equal(byCid[135582231].sector, 135582231 % 256);
+  assert.equal(byCid[135582231].canTrust, false);
+  assert.equal(byCid[58669058].status, 'unfamiliar');
+  assert.equal(byCid[58669058].source, 'WiGLE');
+  assert.equal(byCid[58669058].canTrust, true);
+  assert.equal(byCid[135582236].status, 'ghost');
+  assert.ok(byCid[135582231].distanceMeters > 0);
+  assert.equal(model.features[model.features.length - 1].cid, 135582231);
+
+  const empty = M.buildTowerMapModel({ snapshots: [snapshots[3]], baselineTowers, events, user: null });
+  assert.equal(empty.features.length, 0);
+  assert.equal(empty.user, null);
+});
+
+test('tower map html: keyless by default, ignores non-pk tokens, bundles leaflet', () => {
+  const free = H.buildTowerMapHtml({ mapboxToken: null, style: 'dark' });
+  assert.ok(free.includes('Canvas/World_Dark_Gray_Base'));
+  assert.ok(!free.includes('basemaps.cartocdn.com'));
+  assert.ok(free.includes('tile.openstreetmap.org'));
+  assert.ok(free.includes('Leaflet 1.9.4') || free.includes('leaflet'));
+  assert.ok(free.includes('"mapboxToken":null'));
+  assert.ok(free.includes('#8CFF40'));
+  const secret = H.buildTowerMapHtml({ mapboxToken: 'sk.eyJ1IjoiYWJjIn0.secretsecret', style: 'satellite' });
+  assert.ok(!secret.includes('secretsecret'));
+  assert.ok(secret.includes('"mapboxToken":null'));
+  const pk = H.buildTowerMapHtml({ mapboxToken: 'pk.eyJ1IjoiYWJjIn0.signature123', style: 'satellite' });
+  assert.ok(pk.includes('api.mapbox.com/styles/v1/mapbox/'));
+  assert.ok(pk.includes('"style":"satellite"'));
+});

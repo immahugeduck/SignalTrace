@@ -43,6 +43,8 @@ interface SignalStoreState {
   clearEvents: () => Promise<void>;
   /** One-tap Trust tower: records the real cell from a new_tower event into the local baseline. */
   trustTowerFromEvent: (eventId: string) => Promise<boolean>;
+  /** Trust tower from the map detail card: records the real cell into the local baseline. */
+  trustTowerCell: (cell: NonNullable<DetectionEvent['cell']>) => Promise<boolean>;
   /** Merge real events detected by the native Background Watch service into the log. */
   mergeBackgroundEvents: () => Promise<number>;
 }
@@ -235,6 +237,28 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
       cell,
     });
     set({ events: updated, baseline: stats });
+    await syncWatchBaseline();
+    return true;
+  },
+  trustTowerCell: async (cell) => {
+    if (!cell || cell.cid == null) {
+      return false;
+    }
+    const stats = await trustTower(cell);
+    await get().mergeBackgroundEvents();
+    let events = await loadDetectionEvents();
+    const matching = events.filter((e) => {
+      if (e.kind !== 'new_tower' || e.trusted) return false;
+      const c = e.cell ?? parseCellFromDetail(e.detail);
+      if (!c || c.cid !== cell.cid) return false;
+      if (c.mcc != null && cell.mcc != null && c.mcc !== cell.mcc) return false;
+      if (c.mnc != null && cell.mnc != null && c.mnc !== cell.mnc) return false;
+      return true;
+    });
+    for (const e of matching) {
+      events = await updateDetectionEvent(e.id, { trusted: true, severity: 'info' });
+    }
+    set({ events, baseline: stats });
     await syncWatchBaseline();
     return true;
   },

@@ -3,7 +3,8 @@ import { appConfig } from '@/config';
 import { deviceInfoModule } from '@/native/SignalTraceNative';
 
 /**
- * On-device API keys for tower lookups (OpenCellID, WiGLE).
+ * On-device API keys for tower lookups (OpenCellID, WiGLE) and the optional
+ * Mapbox public token (pk.) for the tower map basemap.
  *
  * Stored only in this app's private SharedPreferences on the phone (the same native
  * storage used for the baseline, BLE labels and speed history; allowBackup=false).
@@ -13,11 +14,12 @@ import { deviceInfoModule } from '@/native/SignalTraceNative';
  * BuildConfig value (empty in public CI builds).
  */
 
-export type ApiKeyName = 'opencellid' | 'wigle';
+export type ApiKeyName = 'opencellid' | 'wigle' | 'mapbox';
 
 const STORAGE_KEYS: Record<ApiKeyName, string> = {
   opencellid: 'signaltrace.apiKey.opencellid.v1',
   wigle: 'signaltrace.apiKey.wigle.v1',
+  mapbox: 'signaltrace.apiKey.mapbox.v1',
 };
 
 interface ApiKeyState {
@@ -29,7 +31,7 @@ interface ApiKeyState {
   clearKey: (name: ApiKeyName) => Promise<void>;
 }
 
-const memoryFallback: Record<ApiKeyName, string> = { opencellid: '', wigle: '' };
+const memoryFallback: Record<ApiKeyName, string> = { opencellid: '', wigle: '', mapbox: '' };
 let loadPromise: Promise<void> | null = null;
 
 async function readStored(name: ApiKeyName): Promise<string> {
@@ -46,7 +48,7 @@ async function readStored(name: ApiKeyName): Promise<string> {
 
 export const useApiKeyStore = create<ApiKeyState>((set, get) => ({
   loaded: false,
-  saved: { opencellid: '', wigle: '' },
+  saved: { opencellid: '', wigle: '', mapbox: '' },
 
   load: async () => {
     if (get().loaded) {
@@ -54,8 +56,12 @@ export const useApiKeyStore = create<ApiKeyState>((set, get) => ({
     }
     if (!loadPromise) {
       loadPromise = (async () => {
-        const [opencellid, wigle] = await Promise.all([readStored('opencellid'), readStored('wigle')]);
-        set({ saved: { opencellid, wigle }, loaded: true });
+        const [opencellid, wigle, mapbox] = await Promise.all([
+          readStored('opencellid'),
+          readStored('wigle'),
+          readStored('mapbox'),
+        ]);
+        set({ saved: { opencellid, wigle, mapbox }, loaded: true });
       })().finally(() => {
         loadPromise = null;
       });
@@ -65,6 +71,12 @@ export const useApiKeyStore = create<ApiKeyState>((set, get) => ({
 
   saveKey: async (name, value) => {
     const trimmed = value.trim();
+    if (name === 'mapbox' && trimmed) {
+      const check = validateMapboxPublicToken(trimmed);
+      if (!check.ok) {
+        throw new Error(check.error);
+      }
+    }
     if (!trimmed) {
       await get().clearKey(name);
       return;
@@ -86,7 +98,9 @@ export const useApiKeyStore = create<ApiKeyState>((set, get) => ({
 }));
 
 function buildTimeKey(name: ApiKeyName): string {
-  return (name === 'opencellid' ? appConfig.openCellIdApiKey : appConfig.wigleApiToken).trim();
+  if (name === 'opencellid') return appConfig.openCellIdApiKey.trim();
+  if (name === 'wigle') return appConfig.wigleApiToken.trim();
+  return ''; // Mapbox token is on-device only; never built in.
 }
 
 /** Pure resolution: on-device key wins, otherwise build-time key, otherwise ''. */
@@ -126,4 +140,33 @@ export function hasAnyTowerApiKey(saved: Record<ApiKeyName, string>): boolean {
     resolveApiKey(saved.opencellid, buildTimeKey('opencellid')).length > 0 ||
     resolveApiKey(saved.wigle, buildTimeKey('wigle')).length > 0
   );
+}
+
+export const MAPBOX_SECRET_TOKEN_MESSAGE = 'Use a public `pk.` token, not a secret `sk.` token.';
+
+export type MapboxTokenValidation =
+  | { ok: true; token: string }
+  | { ok: false; error: string };
+
+/**
+ * Validates a user-entered Mapbox token. Only public pk. tokens are accepted;
+ * secret sk. tokens are rejected so they can never be stored or sent to the map.
+ */
+export function validateMapboxPublicToken(raw: string): MapboxTokenValidation {
+  const token = raw.trim();
+  if (!token) {
+    return { ok: false, error: 'Enter a Mapbox public token before saving.' };
+  }
+  if (/^sk\./i.test(token)) {
+    return { ok: false, error: MAPBOX_SECRET_TOKEN_MESSAGE };
+  }
+  if (!/^pk\.[A-Za-z0-9._-]{10,}$/.test(token)) {
+    return { ok: false, error: 'That does not look like a Mapbox public token. It should start with pk.' };
+  }
+  return { ok: true, token };
+}
+
+/** Saved Mapbox public token, or '' when none / invalid. */
+export function getMapboxPublicToken(): Promise<string> {
+  return getKey('mapbox').then((t) => (validateMapboxPublicToken(t).ok ? t.trim() : ''));
 }
