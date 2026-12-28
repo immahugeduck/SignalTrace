@@ -1,4 +1,5 @@
 import { deviceInfoModule } from '@/native/SignalTraceNative';
+import { lteSiteId } from '@/services/cellSite';
 import {
   BaselineAssessment,
   BaselineStats,
@@ -8,6 +9,11 @@ import {
 } from '@/types';
 
 const BASELINE_KEY = 'signaltrace.towerBaseline.v1';
+/**
+ * Cells recorded by the native Background Watch, keyed "mcc|mnc|cid". Only the service
+ * writes it and JS only reads (or clears) it, so the two never overwrite each other.
+ */
+const BACKGROUND_SEEN_KEY = 'signaltrace.backgroundSeen.v1';
 const EVENTS_KEY = 'signaltrace.detectionEvents.v1';
 const MAX_EVENTS = 200;
 const BASELINE_MIN_READINGS = 3;
@@ -87,6 +93,7 @@ export function resetBaseline(): Promise<BaselineStats> {
   if (deviceInfoModule) {
     try {
       await deviceInfoModule.removeStorageItem(BASELINE_KEY);
+      await deviceInfoModule.removeStorageItem(BACKGROUND_SEEN_KEY);
     } catch {
       // ignore
     }
@@ -114,13 +121,30 @@ export function loadDetectionEvents(): Promise<DetectionEvent[]> {
   return serialized(loadDetectionEventsUnlocked);
 }
 
+/** Keeps the newest MAX_EVENTS, dropping the oldest new_tower entries before anything more serious. */
+function capEvents(sorted: DetectionEvent[]): DetectionEvent[] {
+  let excess = sorted.length - MAX_EVENTS;
+  if (excess <= 0) {
+    return sorted;
+  }
+  const kept: DetectionEvent[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    if (excess > 0 && sorted[i].kind === 'new_tower') {
+      excess -= 1;
+    } else {
+      kept.push(sorted[i]);
+    }
+  }
+  return kept.reverse().slice(0, MAX_EVENTS);
+}
+
 export function appendDetectionEvents(events: DetectionEvent[]): Promise<DetectionEvent[]> {
   return serialized(async () => {
   if (events.length === 0) {
     return loadDetectionEventsUnlocked();
   }
   const existing = await loadDetectionEventsUnlocked();
-  memoryEvents = [...events, ...existing].slice(0, MAX_EVENTS);
+  memoryEvents = capEvents([...events, ...existing].sort((a, b) => b.timestamp - a.timestamp));
   await writeJson(EVENTS_KEY, memoryEvents);
   return memoryEvents;
   });
@@ -276,6 +300,15 @@ export async function resolveAreaBucket(reading: CellReading): Promise<string> {
   return lac != null ? `lac:${lac}` : 'unknown';
 }
 
+async function loadBackgroundSeen(mcc: number, mnc: number): Promise<{ cid: number; area?: number }[]> {
+  const seen = await readJson<Record<string, { area?: number }>>(BACKGROUND_SEEN_KEY);
+  const prefix = `${mcc}|${mnc}|`;
+  return Object.entries(seen ?? {})
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([key, value]) => ({ cid: Number(key.slice(prefix.length)), area: value?.area }))
+    .filter((t) => Number.isFinite(t.cid));
+}
+
 function operatorKey(reading: CellReading, area: string): string {
   return `${area}|${reading.mcc}|${reading.mnc}`;
 }
@@ -287,10 +320,12 @@ function towerKey(reading: CellReading, area: string): string {
 /**
  * Compares the serving cell against the on-device baseline BEFORE recording it,
  * then records the observation. Flags:
- *  - newTower: baseline for this area+operator has >= 3 readings and this CID
- *    was never seen before anywhere in the baseline.
- *  - lacMismatch: baseline for this area+operator has >= 3 readings, the CID is
- *    known, but it now reports a LAC/TAC never recorded for that area+operator.
+ *  - newTower: baseline for this area+operator has >= 3 readings and neither the
+ *    app nor Background Watch has seen this CID. A new sector on a known LTE site
+ *    with that site's usual TAC is 'info'; anything else is 'warning'.
+ *  - lacMismatch: this same CID was recorded before with a different LAC/TAC
+ *    (same rule as SignalWatchService.kt). Phones near a tracking-area border
+ *    normally see several TACs, so the area as a whole is not compared.
  */
 export function assessAndRecordBaseline(
   reading: CellReading,
@@ -321,22 +356,33 @@ async function assessAndRecordBaselineUnlocked(
   const group = baseline.groups[gKey];
   const lac = reading.lac ?? reading.tac;
   // mcc < 0 marks a tower trusted from an event whose operator was unknown.
-  const knownAnywhere = Object.values(baseline.towers).some(
-    (t) => t.cid === reading.cid && (t.mcc < 0 || (t.mcc === reading.mcc && t.mnc === reading.mnc)),
-  );
+  const known = [
+    ...Object.values(baseline.towers)
+      .filter((t) => t.mcc < 0 || (t.mcc === reading.mcc && t.mnc === reading.mnc))
+      .map((t) => ({ cid: t.cid, area: t.lac })),
+    ...(await loadBackgroundSeen(reading.mcc, reading.mnc)),
+  ];
+  const sameCell = known.filter((t) => t.cid === reading.cid);
+  const knownAreas = sameCell.map((t) => t.area).filter((a): a is number => a != null);
 
   if (group && group.seenCount >= BASELINE_MIN_READINGS) {
     result.baselineReady = true;
     // Only warn about a new cell once the baseline is mature (>= 10 readings and >= 2 distinct towers).
-    if (!knownAnywhere && isBaselineMature(baseline)) {
+    if (sameCell.length === 0 && isBaselineMature(baseline)) {
+      const site = lteSiteId(reading.radioType, reading.cid);
+      const knownSite =
+        site != null && lac != null && known.some((t) => Math.floor(t.cid / 256) === site && t.area === lac);
       result.newTower = true;
+      result.newTowerSeverity = knownSite ? 'info' : 'warning';
       result.reasons.push(
-        `New cell ID never seen in your local baseline for this area/operator (${group.seenCount} baseline readings).`,
+        knownSite
+          ? `New sector on a site you already know (site ${site}), same TAC. Usually normal.`
+          : `New cell ID never seen in your local baseline for this area/operator (${group.seenCount} baseline readings).`,
       );
-    } else if (lac != null && Object.keys(group.lacs).length > 0 && !(String(lac) in group.lacs)) {
+    } else if (lac != null && knownAreas.length > 0 && !knownAreas.includes(lac)) {
       result.lacMismatch = true;
       result.reasons.push(
-        `Known cell ID reported an unexpected LAC/TAC (${lac}) for this area/operator.`,
+        `Known cell ID reported LAC/TAC ${lac}, but was recorded before with ${[...new Set(knownAreas)].join(', ')}.`,
       );
     }
   }

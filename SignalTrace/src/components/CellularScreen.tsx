@@ -20,9 +20,10 @@ import { hasAnyTowerApiKey, useApiKeyStore } from '@/services/apiKeys';
 import { deviceInfoModule } from '@/native/SignalTraceNative';
 import {
   ensureNotificationPermission,
-  getWatchStatus,
   isBackgroundWatchSupported,
+  resumeWatchIfInterrupted,
   startBackgroundWatch,
+  waitForWatch,
   stopBackgroundWatch,
 } from '@/services/backgroundWatch';
 import { shareLog } from '@/services/exportLog';
@@ -74,6 +75,7 @@ export function CellularScreen(): React.JSX.Element {
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [watchActive, setWatchActive] = useState(false);
+  const [lastCheckAt, setLastCheckAt] = useState<number | null>(null);
   const [trustingId, setTrustingId] = useState<string | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
   const [watchNotice, setWatchNotice] = useState<string | null>(null);
@@ -129,8 +131,9 @@ export function CellularScreen(): React.JSX.Element {
     void loadPersisted();
     void refreshUsageAccess();
     void loadApiKeys();
-    void getWatchStatus().then((status) => {
+    void resumeWatchIfInterrupted().then((status) => {
       setWatchActive(status.watching);
+      setLastCheckAt(status.lastCheckAt ?? null);
       if (status.watching && !status.notificationsAllowed) {
         setNotificationsBlocked(true);
       }
@@ -143,7 +146,10 @@ export function CellularScreen(): React.JSX.Element {
       if (nextState === 'active') {
         void refreshUsageAccess();
         void mergeBackgroundEvents();
-        void getWatchStatus().then((status) => setWatchActive(status.watching));
+        void resumeWatchIfInterrupted().then((status) => {
+          setWatchActive(status.watching);
+          setLastCheckAt(status.lastCheckAt ?? null);
+        });
       }
     });
     return () => {
@@ -182,10 +188,12 @@ export function CellularScreen(): React.JSX.Element {
       }
       const notificationsOk = await ensureNotificationPermission();
       await startBackgroundWatch();
-      // Give the service a moment to enter the foreground before reading its state.
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      const status = await getWatchStatus();
-      setWatchActive(status.watching || status.enabled);
+      const status = await waitForWatch();
+      setWatchActive(status.watching);
+      if (!status.watching) {
+        setWatchNotice('Android did not start Background Watch. Try again with SignalTrace open.');
+        return;
+      }
       setNotificationsBlocked(!notificationsOk || !status.notificationsAllowed);
       if (!notificationsOk) {
         setWatchNotice(
@@ -408,8 +416,8 @@ export function CellularScreen(): React.JSX.Element {
               <Text style={type.body}>
                 Keeps checking the real serving cell about every 15 seconds while SignalTrace is
                 closed or the screen is off. It posts a local alert for 2G/3G downgrades after
-                4G/5G, unfamiliar cell IDs, and unexpected LAC/TAC changes, with an 8 minute
-                cooldown per alert. Events are merged into the detection log below. Unfamiliar-tower
+                4G/5G, unfamiliar sites, and unexpected LAC/TAC changes. Each new cell alerts
+                once; new sectors on a site you already know are logged without a notification. Events are merged into the detection log below. Unfamiliar-tower
                 alerts wait until your baseline is mature (at least 10 readings and 2 distinct
                 towers); 2G/3G downgrade alerts are active right away.
               </Text>
@@ -426,6 +434,11 @@ export function CellularScreen(): React.JSX.Element {
                 disabled={!watchSupported || watchBusy}
                 onPress={() => void handleToggleWatch()}
               />
+              {lastCheckAt ? (
+                <Text style={[type.rowMeta, tnum]}>
+                  Last background check as of opening this screen: {new Date(lastCheckAt).toLocaleString()}
+                </Text>
+              ) : null}
               {!watchSupported ? (
                 <Text style={type.rowMeta}>Background Watch is not available in this build.</Text>
               ) : null}
@@ -474,7 +487,7 @@ export function CellularScreen(): React.JSX.Element {
               }
             />
             <View style={styles.statsRow}>
-              <StatTile label="Known towers" value={String(baseline.knownTowers)} />
+              <StatTile label="Known cells" value={String(baseline.knownTowers)} />
               <StatTile label="Groups" value={String(baseline.groups)} />
               <StatTile label="Readings" value={String(baseline.totalReadings)} />
             </View>

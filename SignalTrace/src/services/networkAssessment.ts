@@ -40,17 +40,21 @@ export function buildNetworkFindings(
   }
 
   if (ping) {
-    const level: StatusLevel =
+    // ~30 ms of jitter is where voice and video calls commonly start to break up.
+    const highJitter = ping.jitterMs >= 30;
+    const latencyLevel: StatusLevel =
       ping.latencyMs < 60 ? 'secure' : ping.latencyMs < 150 ? 'caution' : 'risk';
+    const level: StatusLevel = latencyLevel === 'secure' && highJitter ? 'caution' : latencyLevel;
     findings.push({
       id: 'latency',
       title: `Latency ${ping.latencyMs} ms · jitter ${ping.jitterMs} ms`,
-      detail:
-        level === 'secure'
+      detail: (
+        latencyLevel === 'secure'
           ? 'Responsive connection for calls, streaming, and real-time traffic.'
-          : level === 'caution'
+          : latencyLevel === 'caution'
             ? 'Moderate latency; real-time apps may feel slightly sluggish.'
-            : 'High latency detected.',
+            : 'High latency detected.'
+      ).concat(highJitter ? ' High jitter: calls and video may be choppy even when speed looks fine.' : ''),
       level,
     });
   }

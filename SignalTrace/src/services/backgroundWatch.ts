@@ -7,6 +7,7 @@ export interface WatchStatus {
   watching: boolean;
   enabled: boolean;
   notificationsAllowed: boolean;
+  lastCheckAt?: number;
 }
 
 const KINDS: DetectionEventKind[] = [
@@ -66,6 +67,35 @@ export async function startBackgroundWatch(): Promise<void> {
   }
   await signalWatchModule.syncBaseline();
   await signalWatchModule.startWatch();
+}
+
+/** Waits briefly for the service to come up and reports its real state, not just the saved setting. */
+export async function waitForWatch(timeoutMs = 3000): Promise<WatchStatus> {
+  const deadline = Date.now() + timeoutMs;
+  let status = await getWatchStatus();
+  while (!status.watching && status.enabled && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    status = await getWatchStatus();
+  }
+  return status;
+}
+
+/**
+ * Android can kill the service (low memory, reboot, app update) and does not let a
+ * location service restart itself from the background. If the user left the watch
+ * on, start it again now. Call only while the app is on screen.
+ */
+export async function resumeWatchIfInterrupted(): Promise<WatchStatus> {
+  const status = await getWatchStatus();
+  if (!status.enabled || status.watching) {
+    return status;
+  }
+  try {
+    await startBackgroundWatch();
+  } catch {
+    return getWatchStatus();
+  }
+  return waitForWatch();
 }
 
 export async function stopBackgroundWatch(): Promise<void> {

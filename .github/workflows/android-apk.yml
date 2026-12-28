@@ -38,6 +38,10 @@ jobs:
         working-directory: SignalTrace
         run: npx tsc --noEmit
 
+      - name: Unit tests
+        working-directory: SignalTrace
+        run: npm test
+
       # SECURITY: this repository is public, and the APK built here is uploaded as a
       # workflow artifact and published to the public "signaltrace-latest" pre-release.
       # Anything compiled into an APK can be extracted by anyone who downloads it, so

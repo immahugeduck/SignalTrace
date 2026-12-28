@@ -60,6 +60,8 @@ class SignalWatchModule(private val reactContext: ReactApplicationContext) :
             map.putBoolean("watching", enabled && SignalWatchService.isRunning())
             map.putBoolean("enabled", enabled)
             map.putBoolean("notificationsAllowed", notificationsAllowed())
+            val lastCheck = SignalWatchService.lastCheck(reactContext)
+            if (lastCheck > 0L) map.putDouble("lastCheckAt", lastCheck.toDouble())
             promise.resolve(map)
         } catch (error: Exception) {
             promise.reject("WATCH_STATUS_FAILED", error.message, error)

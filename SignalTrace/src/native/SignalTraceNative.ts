@@ -114,7 +114,13 @@ export interface SpeedTestModule {
 export interface SignalWatchModule {
   startWatch(): Promise<boolean>;
   stopWatch(): Promise<boolean>;
-  isWatching(): Promise<{ watching: boolean; enabled: boolean; notificationsAllowed: boolean }>;
+  isWatching(): Promise<{
+    watching: boolean;
+    enabled: boolean;
+    notificationsAllowed: boolean;
+    /** Epoch ms of the last serving-cell reading the service evaluated; absent if never. */
+    lastCheckAt?: number;
+  }>;
   syncBaseline(): Promise<{ knownTowers: number; groups: number }>;
   /** JSON array of background-detected events; reading clears the native queue. */
   consumeBackgroundEvents(): Promise<string>;

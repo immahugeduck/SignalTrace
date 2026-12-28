@@ -324,6 +324,8 @@ export interface BaselineAssessment {
   area: string;
   baselineReady: boolean;
   newTower: boolean;
+  /** Set with newTower: 'info' = new sector on a known site, 'warning' = unknown site or odd TAC. */
+  newTowerSeverity?: 'info' | 'warning';
   lacMismatch: boolean;
   reasons: string[];
 }

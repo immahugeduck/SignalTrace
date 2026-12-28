@@ -50,7 +50,7 @@ export function buildExportText({ events, baseline, brief, briefText, anomalies,
     `Generated ${new Date().toLocaleString()}`,
     `Build time (UTC): ${BUILD_TIME_UTC}`,
     '',
-    `Local baseline: ${baseline.knownTowers} known tower(s), ${baseline.groups} group(s), ${baseline.totalReadings} reading(s).`,
+    `Local baseline: ${baseline.knownTowers} known cell(s), ${baseline.groups} group(s), ${baseline.totalReadings} reading(s).`,
     '',
     `Detection event log (${events.length})`,
   ];

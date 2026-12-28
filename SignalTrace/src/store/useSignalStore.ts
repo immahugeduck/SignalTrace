@@ -68,7 +68,7 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
         const area = await resolveAreaBucket(serving);
         const assessment = await assessAndRecordBaseline(serving, area);
         baselineReasons = assessment.reasons;
-        if (assessment.newTower) {
+        if (assessment.newTower && assessment.newTowerSeverity !== 'info') {
           baselineScore += 25;
         }
         if (assessment.lacMismatch) {
@@ -79,8 +79,8 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
           newEvents.push(
             makeEvent(
               'new_tower',
-              'warning',
-              'Never-before-seen cell ID',
+              assessment.newTowerSeverity ?? 'warning',
+              assessment.newTowerSeverity === 'info' ? 'New sector on a known site' : 'Never-before-seen cell ID',
               `CID ${serving.cid} (${serving.radioType}) is not in your local baseline for this area. ${assessment.reasons[0] ?? ''}`.trim(),
               serving.timestamp,
               cellMetadata(serving),

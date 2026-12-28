@@ -1,4 +1,5 @@
 import { CellReading, GhostAssessment, TowerLookupStatus, TowerRecord } from '@/types';
+import { lteSiteId } from '@/services/cellSite';
 import { normalizeScore } from '@/utils/math';
 
 const SIGNAL_SPIKE_THRESHOLD_DB = 25;
@@ -22,7 +23,12 @@ export function assessGhostTower(
     reasons.push('Tower ID not found in trusted tower datasets.');
   }
 
-  const last = recentReadings.at(-1);
+  // Compare like with like: the history also holds neighbor cells, whose power is
+  // unrelated to this cell's, so only the same cell's previous reading counts.
+  const last =
+    reading.cid != null
+      ? recentReadings.filter((item) => item.cid === reading.cid && item.mnc === reading.mnc).at(-1)
+      : undefined;
   if (
     last?.rsrp != null &&
     reading.rsrp != null &&
@@ -33,20 +39,27 @@ export function assessGhostTower(
   }
 
   const now = reading.timestamp;
-  const recentCids = new Set(
+  // Count distinct sites the phone was actually served by. Sectors of one site and
+  // passive neighbors are normal and are not churn.
+  const siteOf = (item: CellReading): string | undefined => {
+    const site = lteSiteId(item.radioType, item.cid);
+    return site != null ? `site:${site}` : item.cid != null ? `cid:${item.cid}` : undefined;
+  };
+  const recentSites = new Set(
     recentReadings
-      .filter((item) => now - item.timestamp <= RAPID_CHURN_WINDOW_MS)
-      .map((item) => item.cid)
-      .filter((value): value is number => typeof value === 'number'),
+      .filter((item) => item.registered !== false && now - item.timestamp <= RAPID_CHURN_WINDOW_MS)
+      .map(siteOf)
+      .filter((value): value is string => value != null),
   );
 
-  if (reading.cid) {
-    recentCids.add(reading.cid);
+  const currentSite = siteOf(reading);
+  if (currentSite) {
+    recentSites.add(currentSite);
   }
 
-  if (recentCids.size >= RAPID_CHURN_TOWER_COUNT) {
+  if (reading.registered !== false && recentSites.size >= RAPID_CHURN_TOWER_COUNT) {
     score += 20;
-    reasons.push('Rapid cell-ID churn suggests possible rogue base station behavior.');
+    reasons.push('Rapid cell-site churn (normal while driving, unusual when standing still).');
   }
 
   if ((reading.neighboringCellCount ?? 0) === 0 && (reading.rsrp ?? -140) > -80) {

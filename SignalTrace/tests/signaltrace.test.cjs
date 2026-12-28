@@ -1,10 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const S = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/speedTestSuppression.js');
-const { detectDeviceAnomalies } = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/anomalyDetector.js');
-const { computeTrafficSnapshot } = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/trafficMonitor.js');
-const K = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/apiKeys.js');
-const { buildExportText } = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/exportLog.js');
+const S = require('@/services/speedTestSuppression');
+const { detectDeviceAnomalies } = require('@/services/anomalyDetector');
+const { computeTrafficSnapshot } = require('@/services/trafficMonitor');
+const K = require('@/services/apiKeys');
+const { buildExportText } = require('@/services/exportLog');
 const { __storage } = require('./rn-mock.cjs');
 
 test('suppression: idle, active during run, cooldown after end, reset once', () => {
@@ -111,8 +111,8 @@ test('api keys: saved locally, resolved at runtime, cleared, never exported', as
   assert.equal(K.hasAnyTowerApiKey(K.useApiKeyStore.getState().saved), false);
 });
 
-const M = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/towerMapData.js');
-const H = require('/workspace/signaltrace-daplug/SignalTrace/node_modules/.cache/st-test/src/services/towerMapHtml.js');
+const M = require('@/services/towerMapData');
+const H = require('@/services/towerMapHtml');
 
 test('mapbox token: accepts public pk., rejects secret sk. and junk', async () => {
   assert.equal(K.validateMapboxPublicToken('pk.eyJ1IjoiYWJjIn0.signature123').ok, true);

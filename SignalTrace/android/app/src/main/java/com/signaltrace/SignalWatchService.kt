@@ -86,12 +86,21 @@ class SignalWatchService : Service() {
             startInForeground(buildStatusNotification(lastServingLabel))
         } catch (_: Exception) {
             // Includes ForegroundServiceStartNotAllowedException / SecurityException.
-            setEnabled(this, false)
+            if (intent == null) {
+                // Android killed and restarted us in the background, where a location service
+                // may not start. Keep the user's setting so the app resumes the watch when it
+                // is next opened, and say so instead of going quiet.
+                postInterrupted()
+            } else {
+                setEnabled(this, false)
+            }
             stopWatch()
             return START_NOT_STICKY
         }
 
         running.set(true)
+        (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+            ?.cancel(INTERRUPTED_NOTIFICATION_ID)
         handler.removeCallbacks(tick)
         handler.post(tick)
         return START_STICKY
@@ -219,7 +228,9 @@ class SignalWatchService : Service() {
         }
         val serving = cells.firstOrNull { it.isRegistered }?.let { parseServing(it) } ?: return
         val now = System.currentTimeMillis()
+        recordCheck(this, now)
         val baseline = readBaseline()
+        val seen = readSeen()
         val prev = previous
         val events = mutableListOf<JSONObject>()
 
@@ -260,20 +271,29 @@ class SignalWatchService : Service() {
         //    2G/3G downgrade alerts above are never gated by baseline maturity.
         val baselineMature = baseline.totalReadings >= BASELINE_MATURE_READINGS &&
             knownTowers.map { it.cid }.toSet().size >= BASELINE_MATURE_TOWERS
-        if (baselineMature && serving.cid != null && sameOperatorKnown.isEmpty()) {
+        val seenKey = "${serving.operator ?: "?"}|${serving.cid}"
+        val alreadySeen = seen.has(seenKey)
+        if (baselineMature && serving.cid != null && sameOperatorKnown.isEmpty() && !alreadySeen) {
+            val knownSite = isKnownSite(serving, knownTowers, seen)
             val opText = serving.operator?.let { ", operator ${it.replace('|', '-')}" } ?: ""
             events.add(
                 event(
                     "new_tower",
-                    "warning",
-                    "Background watch: unfamiliar tower",
+                    if (knownSite) "info" else "warning",
+                    if (knownSite) "Background watch: new sector on a known site" else "Background watch: unfamiliar tower",
                     "Serving cell ID ${serving.cid} (${radioLabel(serving.radio)}$opText) is not among the " +
-                        "${knownTowers.size} tower record(s) in your saved local baseline.",
+                        "${knownTowers.size} cell record(s) in your saved local baseline." +
+                        if (knownSite) " Its site and LAC/TAC are already known, which is usually normal." else "",
                     now,
                     "new_tower|${serving.operator}|${serving.cid}",
                     serving,
                 ),
             )
+        }
+
+        // Remember every serving cell so each new one alerts once instead of every cooldown.
+        if (serving.cid != null) {
+            recordSeen(seen, seenKey, serving.area, now)
         }
 
         // 3. LAC/TAC mismatch.
@@ -315,7 +335,8 @@ class SignalWatchService : Service() {
         val fresh = events.filter { passCooldown(it.getString("cooldownKey"), now) }
         if (fresh.isNotEmpty()) {
             persistEvents(fresh)
-            fresh.forEach { postAlert(it) }
+            // Info events go to the log only; no buzz for a new sector on a known site.
+            fresh.filter { it.optString("severity") != "info" }.forEach { postAlert(it) }
         }
 
         val label = buildString {
@@ -439,6 +460,71 @@ class SignalWatchService : Service() {
         }
     }
 
+    // ------------------------------------------------------------- seen cells
+
+    /**
+     * Cells this service has served from, keyed "mcc|mnc|cid". Kept apart from the JS
+     * baseline because JS rewrites that entry from memory and would drop our additions.
+     * towerBaseline.ts reads it so the foreground scan does not re-report these cells.
+     */
+    private fun readSeen(): JSONObject =
+        try {
+            JSONObject(prefs(this).getString(KEY_BACKGROUND_SEEN, "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+
+    private fun recordSeen(seen: JSONObject, key: String, area: Int?, now: Long) {
+        val existing = seen.optJSONObject(key)
+        if (existing != null && now - existing.optLong("last", 0L) < SEEN_REFRESH_MS) {
+            return
+        }
+        val entry = existing ?: JSONObject().put("first", now)
+        entry.put("last", now)
+        // Keep the first recorded area so a later mismatch cannot overwrite it.
+        if (area != null && !entry.has("area")) entry.put("area", area)
+        seen.put(key, entry)
+        while (seen.length() > MAX_SEEN) {
+            var oldestKey: String? = null
+            var oldest = Long.MAX_VALUE
+            val keys = seen.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val last = seen.optJSONObject(k)?.optLong("last", 0L) ?: 0L
+                if (last < oldest) {
+                    oldest = last
+                    oldestKey = k
+                }
+            }
+            seen.remove(oldestKey ?: break)
+        }
+        prefs(this).edit().putString(KEY_BACKGROUND_SEEN, seen.toString()).apply()
+    }
+
+    /** An LTE cell ID is site * 256 + sector. Same site and same TAC as a known cell = known site. */
+    private fun isKnownSite(serving: Serving, towers: List<KnownTower>, seen: JSONObject): Boolean {
+        val cid = serving.cid ?: return false
+        val area = serving.area ?: return false
+        if (serving.radio != "LTE") return false
+        val site = cid / 256
+        if (towers.any {
+                it.cid / 256 == site && it.area == area &&
+                    (it.unknownOperator || it.operator == serving.operator)
+            }
+        ) {
+            return true
+        }
+        val prefix = "${serving.operator ?: return false}|"
+        val keys = seen.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (!k.startsWith(prefix)) continue
+            val seenCid = k.removePrefix(prefix).toLongOrNull() ?: continue
+            if (seenCid / 256 == site && seen.optJSONObject(k)?.optInt("area", -1) == area) return true
+        }
+        return false
+    }
+
     // ----------------------------------------------------------- persistence
 
     private fun event(
@@ -558,6 +644,22 @@ class SignalWatchService : Service() {
             .build()
     }
 
+    private fun postInterrupted() {
+        try {
+            val notification = NotificationCompat.Builder(this, CHANNEL_ALERTS)
+                .setSmallIcon(R.drawable.ic_stat_signaltrace)
+                .setContentTitle("Background Watch was interrupted")
+                .setContentText("Android stopped it. Tap to open SignalTrace and resume.")
+                .setAutoCancel(true)
+                .setContentIntent(contentIntent())
+                .build()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(INTERRUPTED_NOTIFICATION_ID, notification)
+        } catch (_: Exception) {
+            // Notification permission may be denied.
+        }
+    }
+
     private fun postAlert(event: JSONObject) {
         try {
             val critical = event.optString("severity") == "critical"
@@ -588,6 +690,8 @@ class SignalWatchService : Service() {
         const val PREFS_NAME = "signaltrace_prefs"
         const val KEY_BASELINE = "signaltrace.towerBaseline.v1"
         const val KEY_BACKGROUND_EVENTS = "signaltrace.backgroundEvents.v1"
+        private const val KEY_BACKGROUND_SEEN = "signaltrace.backgroundSeen.v1"
+        private const val KEY_LAST_CHECK = "signaltrace.backgroundWatch.lastCheck"
         private const val KEY_COOLDOWNS = "signaltrace.backgroundWatch.cooldowns"
         private const val KEY_ENABLED = "signaltrace.backgroundWatch.enabled"
 
@@ -604,8 +708,12 @@ class SignalWatchService : Service() {
         private const val POLL_INTERVAL_MS = 15_000L
         private const val CELL_UPDATE_TIMEOUT_MS = 4_000L
         private const val ALERT_COOLDOWN_MS = 8 * 60_000L
+        private const val SEEN_REFRESH_MS = 60 * 60_000L
+        private const val MAX_SEEN = 2_000
+        private const val CHECK_PERSIST_MS = 60_000L
         private const val MAX_EVENTS = 200
         private const val STATUS_NOTIFICATION_ID = 4101
+        private const val INTERRUPTED_NOTIFICATION_ID = 4102
         private const val ALERT_NOTIFICATION_BASE = 4200
 
         private val running = AtomicBoolean(false)
@@ -613,6 +721,15 @@ class SignalWatchService : Service() {
 
         fun prefs(context: Context): SharedPreferences =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        /** Last evaluated reading. Saved at most once a minute so polling does not wear storage. */
+        fun recordCheck(context: Context, now: Long) {
+            if (now - lastCheck(context) >= CHECK_PERSIST_MS) {
+                prefs(context).edit().putLong(KEY_LAST_CHECK, now).apply()
+            }
+        }
+
+        fun lastCheck(context: Context): Long = prefs(context).getLong(KEY_LAST_CHECK, 0L)
 
         fun isRunning(): Boolean = running.get()
 
