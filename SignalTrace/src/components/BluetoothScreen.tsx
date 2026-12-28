@@ -64,7 +64,7 @@ export function BluetoothScreen(): React.JSX.Element {
   const signalPaused = Boolean(selected && (pausedSeconds >= 4 || !isScanning));
   const selectedLabel = selected ? labels[selected.address] : undefined;
 
-  // Stop scanning when the screen unmounts (e.g. switching tabs).
+  // App.tsx stops the scan when you leave this tab; this covers a full unmount.
   useEffect(() => {
     return () => {
       void stopScan();

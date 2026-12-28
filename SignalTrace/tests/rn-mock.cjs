@@ -9,7 +9,14 @@ exports.NativeModules = {
     removeStorageItem: async (k) => { storage.delete(k); return true; },
   },
 };
-exports.NativeEventEmitter = class { addListener() { return { remove() {} }; } };
+exports.NativeModules.SignalTraceBleScanner = {
+  isSupported: async () => true, startScan: async () => true, stopScan: async () => true,
+};
+const listeners = new Map();
+exports.NativeEventEmitter = class {
+  addListener(name, fn) { listeners.set(name, fn); return { remove: () => listeners.delete(name) }; }
+};
+exports.__emit = (name, payload) => listeners.get(name)?.(payload);
 exports.Share = { share: async () => ({}) };
 exports.Platform = { OS: 'android' };
 exports.__storage = storage;

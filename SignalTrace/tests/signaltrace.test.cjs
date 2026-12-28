@@ -149,35 +149,35 @@ function snap(reading, tower, ghost = false) {
 
 test('tower map model: plots only real coordinates and classifies towers', () => {
   const t = 1000;
-  const towerA = { cid: 135582231, mcc: 311, mnc: 480, latitude: 39.64, longitude: -86.86, source: 'OpenCellID', firstSeenAt: t, lastSeenAt: t, confidence: 1, rangeMeters: 1500 };
-  const towerB = { cid: 58669058, mcc: 311, mnc: 480, latitude: 39.66, longitude: -86.84, source: 'WiGLE', firstSeenAt: t, lastSeenAt: t, confidence: 1 };
-  const towerC = { cid: 135582236, mcc: 311, mnc: 480, latitude: 39.641, longitude: -86.861, source: 'OpenCellID', firstSeenAt: t, lastSeenAt: t, confidence: 1 };
+  const towerA = { cid: 102400257, mcc: 1, mnc: 1, latitude: 10.0, longitude: 20.0, source: 'OpenCellID', firstSeenAt: t, lastSeenAt: t, confidence: 1, rangeMeters: 1500 };
+  const towerB = { cid: 102400514, mcc: 1, mnc: 1, latitude: 10.02, longitude: 20.02, source: 'WiGLE', firstSeenAt: t, lastSeenAt: t, confidence: 1 };
+  const towerC = { cid: 102400262, mcc: 1, mnc: 1, latitude: 10.001, longitude: 20.001, source: 'OpenCellID', firstSeenAt: t, lastSeenAt: t, confidence: 1 };
   const snapshots = [
-    snap({ timestamp: t, radioType: 'LTE', registered: true, mcc: 311, mnc: 480, tac: 1, cid: 135582231, rsrp: -110 }, towerA),
-    snap({ timestamp: t + 1, radioType: 'LTE', registered: false, mcc: 311, mnc: 480, tac: 1, cid: 58669058 }, towerB),
-    snap({ timestamp: t + 2, radioType: 'LTE', registered: false, mcc: 311, mnc: 480, tac: 1, cid: 135582236 }, towerC, true),
+    snap({ timestamp: t, radioType: 'LTE', registered: true, mcc: 1, mnc: 1, tac: 1, cid: 102400257, rsrp: -110 }, towerA),
+    snap({ timestamp: t + 1, radioType: 'LTE', registered: false, mcc: 1, mnc: 1, tac: 1, cid: 102400514 }, towerB),
+    snap({ timestamp: t + 2, radioType: 'LTE', registered: false, mcc: 1, mnc: 1, tac: 1, cid: 102400262 }, towerC, true),
     // No coordinates -> not plotted, never invented.
-    snap({ timestamp: t + 3, radioType: 'LTE', registered: false, mcc: 311, mnc: 480, tac: 1, cid: 999 }, undefined),
+    snap({ timestamp: t + 3, radioType: 'LTE', registered: false, mcc: 1, mnc: 1, tac: 1, cid: 999 }, undefined),
     // Later reading of serving cell without lookup keeps earlier real coordinates.
-    snap({ timestamp: t + 4, radioType: 'LTE', registered: true, mcc: 311, mnc: 480, tac: 1, cid: 135582231, rsrp: -112 }, undefined),
+    snap({ timestamp: t + 4, radioType: 'LTE', registered: true, mcc: 1, mnc: 1, tac: 1, cid: 102400257, rsrp: -112 }, undefined),
   ];
-  const baselineTowers = [{ key: 'k', mcc: 311, mnc: 480, area: 'lac:1', cid: 135582231, firstSeenAt: t, lastSeenAt: t, seenCount: 5 }];
-  const events = [{ id: 'e1', timestamp: t, kind: 'new_tower', severity: 'warning', title: 'x', detail: 'y', cell: { cid: 58669058, mcc: 311, mnc: 480 } }];
-  const model = M.buildTowerMapModel({ snapshots, baselineTowers, events, user: { latitude: 39.65, longitude: -86.85 } });
+  const baselineTowers = [{ key: 'k', mcc: 1, mnc: 1, area: 'lac:1', cid: 102400257, firstSeenAt: t, lastSeenAt: t, seenCount: 5 }];
+  const events = [{ id: 'e1', timestamp: t, kind: 'new_tower', severity: 'warning', title: 'x', detail: 'y', cell: { cid: 102400514, mcc: 1, mnc: 1 } }];
+  const model = M.buildTowerMapModel({ snapshots, baselineTowers, events, user: { latitude: 10.01, longitude: 20.01 } });
   assert.equal(model.features.length, 3);
   assert.equal(model.unresolvedCells, 1);
   const byCid = Object.fromEntries(model.features.map((f) => [f.cid, f]));
-  assert.equal(byCid[135582231].serving, true);
-  assert.equal(byCid[135582231].status, 'trusted');
-  assert.equal(byCid[135582231].enodeb, Math.floor(135582231 / 256));
-  assert.equal(byCid[135582231].sector, 135582231 % 256);
-  assert.equal(byCid[135582231].canTrust, false);
-  assert.equal(byCid[58669058].status, 'unfamiliar');
-  assert.equal(byCid[58669058].source, 'WiGLE');
-  assert.equal(byCid[58669058].canTrust, true);
-  assert.equal(byCid[135582236].status, 'ghost');
-  assert.ok(byCid[135582231].distanceMeters > 0);
-  assert.equal(model.features[model.features.length - 1].cid, 135582231);
+  assert.equal(byCid[102400257].serving, true);
+  assert.equal(byCid[102400257].status, 'trusted');
+  assert.equal(byCid[102400257].enodeb, Math.floor(102400257 / 256));
+  assert.equal(byCid[102400257].sector, 102400257 % 256);
+  assert.equal(byCid[102400257].canTrust, false);
+  assert.equal(byCid[102400514].status, 'unfamiliar');
+  assert.equal(byCid[102400514].source, 'WiGLE');
+  assert.equal(byCid[102400514].canTrust, true);
+  assert.equal(byCid[102400262].status, 'ghost');
+  assert.ok(byCid[102400257].distanceMeters > 0);
+  assert.equal(model.features[model.features.length - 1].cid, 102400257);
 
   const empty = M.buildTowerMapModel({ snapshots: [snapshots[3]], baselineTowers, events, user: null });
   assert.equal(empty.features.length, 0);

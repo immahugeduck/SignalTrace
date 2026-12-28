@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Freeze } from 'react-freeze';
 import { Pressable, StatusBar, StyleSheet, View } from 'react-native';
 import {
   SafeAreaProvider,
@@ -31,6 +32,37 @@ const TABS: TabDefinition<Tab>[] = [
   { key: 'device', label: 'Device', icon: 'device' },
 ];
 
+/**
+ * Keeps a visited tab mounted, so returning to it is instant and keeps its scroll
+ * position, but frozen while hidden, so live data does not redraw it off screen.
+ */
+function TabPane({
+  name,
+  active,
+  children,
+}: {
+  name: string;
+  active: boolean;
+  children: React.ReactNode;
+}): React.JSX.Element | null {
+  const [visited, setVisited] = useState(active);
+  useEffect(() => {
+    if (active) {
+      setVisited(true);
+    }
+  }, [active]);
+  if (!visited) {
+    return null;
+  }
+  return (
+    <View style={active ? styles.pane : styles.paneHidden}>
+      <Freeze freeze={!active}>
+        <ScreenErrorBoundary screenName={name}>{children}</ScreenErrorBoundary>
+      </Freeze>
+    </View>
+  );
+}
+
 function AppShell(): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('cellular');
@@ -45,6 +77,13 @@ function AppShell(): React.JSX.Element {
   const bleCount = useBleStore((s) => s.devices.length);
   const networkType = useNetworkStore((s) => s.network.type);
   const findings = useNetworkStore((s) => s.findings);
+
+  // Bluetooth scanning is power-hungry, so it still stops when you leave its tab.
+  useEffect(() => {
+    if (tab !== 'bluetooth' && useBleStore.getState().isScanning) {
+      void useBleStore.getState().stopScan();
+    }
+  }, [tab]);
 
   const activeLabel = TABS.find((t) => t.key === tab)?.label ?? 'Cellular';
 
@@ -122,13 +161,21 @@ function AppShell(): React.JSX.Element {
       />
 
       <View style={styles.body}>
-        <ScreenErrorBoundary screenName={activeLabel}>
-          {tab === 'cellular' ? <CellularScreen /> : null}
-          {tab === 'wifi' ? <WifiScreen /> : null}
-          {tab === 'bluetooth' ? <BluetoothScreen /> : null}
-          {tab === 'network' ? <NetworkSpeedScreen /> : null}
-          {tab === 'device' ? <DeviceScreen refreshToken={deviceRefreshToken} /> : null}
-        </ScreenErrorBoundary>
+        <TabPane name="Cellular" active={tab === 'cellular'}>
+          <CellularScreen />
+        </TabPane>
+        <TabPane name="Wi-Fi" active={tab === 'wifi'}>
+          <WifiScreen />
+        </TabPane>
+        <TabPane name="Bluetooth" active={tab === 'bluetooth'}>
+          <BluetoothScreen />
+        </TabPane>
+        <TabPane name="Network" active={tab === 'network'}>
+          <NetworkSpeedScreen />
+        </TabPane>
+        <TabPane name="Device" active={tab === 'device'}>
+          <DeviceScreen refreshToken={deviceRefreshToken} />
+        </TabPane>
       </View>
 
       <BottomTabBar
@@ -159,6 +206,12 @@ const styles = StyleSheet.create({
   body: {
     flex: 1,
     backgroundColor: colors.bg,
+  },
+  pane: {
+    flex: 1,
+  },
+  paneHidden: {
+    display: 'none',
   },
   iconActionBtn: {
     width: 40,

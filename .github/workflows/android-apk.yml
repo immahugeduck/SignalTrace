@@ -71,7 +71,10 @@ jobs:
           } > src/buildInfo.ts
           echo "Build stamp: $sha $built"
 
-      - name: Build debug APK
+      # Release build type: optimized React Native + Hermes and no developer support. A debug
+      # APK is much slower and lets anyone with USB access read the app's data. Without a
+      # RELEASE_STORE_FILE it is still signed with the checked-in debug key (see README).
+      - name: Build release APK
         working-directory: SignalTrace/android
         env:
           # Gradle falls back to these environment variables when .env / -P are empty,
@@ -84,7 +87,7 @@ jobs:
           # Maven Central occasionally answers 429 (Too Many Requests) on cold runners.
           # Retry the same build up to 3 times with backoff; real compile errors still fail the job.
           for attempt in 1 2 3; do
-            if ./gradlew assembleDebug -PMAPS_API_KEY="" --no-daemon --stacktrace 2>&1 | tee gradle-build.log; then
+            if ./gradlew assembleRelease -PMAPS_API_KEY="" --no-daemon --stacktrace 2>&1 | tee gradle-build.log; then
               exit 0
             fi
             if ! grep -qE "Received status code (429|5[0-9][0-9]) from server|Could not GET 'https://repo\.maven\.apache\.org|Read timed out|Connection reset" gradle-build.log; then
@@ -116,9 +119,9 @@ jobs:
               fail=1
             fi
           done
-          manifest=$(find app/build/intermediates -name AndroidManifest.xml -path '*debug*' | grep -E 'merged_manifest|merged_manifests' | head -n 1)
+          manifest=$(find app/build/intermediates -name AndroidManifest.xml -path '*release*' | grep -E 'merged_manifest|merged_manifests' | head -n 1)
           if [ -z "$manifest" ]; then
-            echo "::error::Could not find merged debug AndroidManifest.xml to verify."
+            echo "::error::Could not find merged release AndroidManifest.xml to verify."
             exit 1
           fi
           maps=$(python3 - "$manifest" <<'PY'
@@ -142,12 +145,12 @@ jobs:
           exit $fail
 
       - name: Stage APK
-        run: cp SignalTrace/android/app/build/outputs/apk/debug/app-debug.apk signaltrace-debug.apk
+        run: cp SignalTrace/android/app/build/outputs/apk/release/app-release.apk signaltrace.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: signaltrace-debug
-          path: signaltrace-debug.apk
+          name: signaltrace
+          path: signaltrace.apk
 
       - name: Publish to signaltrace-latest pre-release
         if: github.event_name != 'pull_request'
@@ -155,7 +158,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete signaltrace-latest --yes --cleanup-tag || true
-          gh release create signaltrace-latest signaltrace-debug.apk \
+          gh release create signaltrace-latest signaltrace.apk \
             --prerelease \
-            --title "SignalTrace Android (debug, latest)" \
-            --notes "Automated debug APK build from commit ${{ github.sha }} on ${{ github.ref_name }}. Built without API keys because this repository and release are public."
+            --title "SignalTrace Android (latest)" \
+            --notes "Automated APK build from commit ${{ github.sha }} on ${{ github.ref_name }}. Built without API keys because this repository and release are public."

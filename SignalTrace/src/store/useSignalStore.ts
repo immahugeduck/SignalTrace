@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { BaselineStats, DetectionEvent, ScanSnapshot } from '@/types';
 import { assessGhostTower } from '@/services/ghostDetector';
-import { resolveTower } from '@/services/towerResolver';
+import { resolveTower, withLookupBudget } from '@/services/towerResolver';
 import { scanCellReadings } from '@/services/deviceScanner';
 import {
   monitorServingCell,
@@ -114,7 +114,7 @@ export const useSignalStore = create<SignalStoreState>((set, get) => {
       const history = get().snapshots.map((item) => item.reading);
       const enriched = await Promise.all(
         currentReadings.map(async (reading) => {
-          const lookup = await resolveTower(reading);
+          const lookup = await withLookupBudget(resolveTower(reading));
           const ghostAssessment = assessGhostTower(reading, history, lookup.tower, lookup.status);
           const isServing = serving != null && reading === serving;
           if (isServing) {

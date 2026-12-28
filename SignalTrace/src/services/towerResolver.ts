@@ -6,6 +6,7 @@ const RESOLVED_TTL_MS = 30 * 60 * 1000;
 const NOT_FOUND_TTL_MS = 5 * 60 * 1000;
 const ERROR_TTL_MS = 60 * 1000;
 const MAX_CACHE_ENTRIES = 500;
+const LOOKUP_BUDGET_MS = 1200;
 
 interface CacheEntry {
   result: TowerLookupResult;
@@ -76,6 +77,25 @@ async function resolveUncached(reading: CellReading): Promise<TowerLookupResult>
 export function clearTowerResolverCache(): void {
   lookupCache.clear();
   inFlight.clear();
+}
+
+/**
+ * Waits only briefly for a lookup so a slow OpenCellID/WiGLE reply cannot freeze the
+ * live screen. The lookup keeps running and its cached result is used by a later scan.
+ */
+export async function withLookupBudget(
+  lookup: Promise<TowerLookupResult>,
+  budgetMs = LOOKUP_BUDGET_MS,
+): Promise<TowerLookupResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<TowerLookupResult>((resolve) => {
+    timer = setTimeout(() => resolve({ status: 'error', error: 'Tower lookup still running' }), budgetMs);
+  });
+  try {
+    return await Promise.race([lookup, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function resolveTower(reading: CellReading): Promise<TowerLookupResult> {

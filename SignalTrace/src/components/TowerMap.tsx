@@ -153,7 +153,11 @@ export function TowerMap({ snapshots }: TowerMapProps): React.JSX.Element {
     [snapshots, baselineTowers, events, user],
   );
 
-  const html = useMemo(() => buildTowerMapHtml({ mapboxToken, style }), [mapboxToken, style]);
+  // Stable object: a new one on every render makes the WebView re-check a large HTML string.
+  const source = useMemo(
+    () => ({ html: buildTowerMapHtml({ mapboxToken, style }), baseUrl: 'https://localhost/' }),
+    [mapboxToken, style],
+  );
 
   const selected = useMemo(
     () => model.features.find((f) => f.id === selectedId) ?? null,
@@ -256,7 +260,7 @@ export function TowerMap({ snapshots }: TowerMapProps): React.JSX.Element {
           ) : (
             <WebView
               ref={webRef}
-              source={{ html, baseUrl: 'https://localhost/' }}
+              source={source}
               originWhitelist={['*']}
               style={styles.web}
               containerStyle={styles.web}

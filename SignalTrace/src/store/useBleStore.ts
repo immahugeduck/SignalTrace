@@ -25,6 +25,8 @@ const STALE_MS = 15000;
 const LOCKED_KEEP_MS = 10 * 60 * 1000;
 const PRUNE_INTERVAL_MS = 3000;
 const MAX_BEARING_SAMPLES = 240;
+/** Advertisements arrive by the hundred per second; the screen only needs a few updates. */
+const FLUSH_INTERVAL_MS = 300;
 const HEADING_SMOOTH_ALPHA = 0.25;
 const BEARING_SMOOTH_ALPHA = 0.35;
 
@@ -79,6 +81,8 @@ let deviceSub: EmitterSubscription | undefined;
 let failSub: EmitterSubscription | undefined;
 let headingSub: EmitterSubscription | undefined;
 let pruneTimer: ReturnType<typeof setInterval> | undefined;
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let pending: { raw: NativeBleDevice; heading: number }[] = [];
 let startingScan = false;
 let prefsPromise: Promise<void> | null = null;
 let headingInitialized = false;
@@ -103,52 +107,72 @@ function cleanupScanResources(): void {
     clearInterval(pruneTimer);
     pruneTimer = undefined;
   }
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = undefined;
+  }
+  pending = [];
 }
 
 export const useBleStore = create<BleStoreState>((set, get) => {
+  /** Queues an advertisement with the heading at the moment it arrived, which the radar needs. */
   function onDevice(raw: NativeBleDevice): void {
-    // When live updates are paused, freeze the list (but still feed the radar
-    // if a direction-finding session is active for this device).
+    pending.push({ raw, heading: get().heading });
+    if (!flushTimer) {
+      flushTimer = setTimeout(flush, FLUSH_INTERVAL_MS);
+    }
+  }
+
+  /** Folds every queued advertisement in order, then updates the screen once. */
+  function flush(): void {
+    flushTimer = undefined;
+    const batch = pending;
+    pending = [];
     const state = get();
-    const isSampling = state.samplingAddress === raw.address;
-    const isSelected = state.selectedAddress === raw.address;
+    const byAddress = new Map(state.devices.map((device) => [device.address, device]));
+    let { selectedSnapshot, bearingSamples, bearingEstimate, smoothedBearing } = state;
+    let devicesChanged = false;
+    let bearingChanged = false;
 
-    if (state.realtime || isSelected) {
-      const others = state.devices.filter((device) => device.address !== raw.address);
-      const existing =
-        state.devices.find((device) => device.address === raw.address) ??
-        (isSelected && state.selectedSnapshot?.address === raw.address
-          ? state.selectedSnapshot
-          : undefined);
-      const merged = mergeAdvertisement(existing, raw);
+    for (const { raw, heading } of batch) {
+      const isSelected = state.selectedAddress === raw.address;
+      // When live updates are paused, freeze the list (but still feed the radar
+      // if a direction-finding session is active for this device).
+      if (state.realtime || isSelected) {
+        const existing =
+          byAddress.get(raw.address) ??
+          (isSelected && selectedSnapshot?.address === raw.address ? selectedSnapshot : undefined);
+        const merged = mergeAdvertisement(existing, raw);
+        byAddress.set(raw.address, merged);
+        devicesChanged = true;
+        if (isSelected) {
+          selectedSnapshot = merged;
+        }
+      }
+
+      if (state.samplingAddress === raw.address) {
+        bearingChanged = true;
+        bearingSamples = [...bearingSamples, { heading, rssi: raw.rssi, timestamp: raw.timestamp }].slice(
+          -MAX_BEARING_SAMPLES,
+        );
+        bearingEstimate = estimateBearing(bearingSamples);
+        if (bearingEstimate.bearing == null) {
+          smoothedBearing = null;
+        } else if (smoothedBearing == null) {
+          smoothedBearing = bearingEstimate.bearing;
+        } else {
+          smoothedBearing =
+            Math.round(circularLerpDeg(smoothedBearing, bearingEstimate.bearing, BEARING_SMOOTH_ALPHA) * 10) /
+            10;
+        }
+      }
+    }
+
+    set({
       // Order is decided by the list UI (stable ordering); keep strongest-first as a base.
-      const patch: Partial<BleStoreState> = { devices: sortByStrength([...others, merged]) };
-      if (isSelected) {
-        patch.selectedSnapshot = merged;
-      }
-      set(patch);
-    }
-
-    if (isSampling) {
-      const sample: BearingSample = {
-        heading: get().heading,
-        rssi: raw.rssi,
-        timestamp: raw.timestamp,
-      };
-      const bearingSamples = [...get().bearingSamples, sample].slice(-MAX_BEARING_SAMPLES);
-      const bearingEstimate = estimateBearing(bearingSamples);
-      let smoothedBearing = get().smoothedBearing;
-      if (bearingEstimate.bearing == null) {
-        smoothedBearing = null;
-      } else if (smoothedBearing == null) {
-        smoothedBearing = bearingEstimate.bearing;
-      } else {
-        smoothedBearing =
-          Math.round(circularLerpDeg(smoothedBearing, bearingEstimate.bearing, BEARING_SMOOTH_ALPHA) * 10) /
-          10;
-      }
-      set({ bearingSamples, bearingEstimate, smoothedBearing });
-    }
+      ...(devicesChanged ? { devices: sortByStrength([...byAddress.values()]), selectedSnapshot } : {}),
+      ...(bearingChanged ? { bearingSamples, bearingEstimate, smoothedBearing } : {}),
+    });
   }
 
   return {

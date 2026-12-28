@@ -84,6 +84,47 @@ async function isOnline(): Promise<boolean> {
   }
 }
 
+/**
+ * Real Cloudflare latency check. Runs on its own because it can take several seconds
+ * on a weak connection; the scan result must never wait for it. Any event it finds
+ * arrives through setAsyncEventHandler.
+ */
+async function checkLatency(handoff: boolean, now: number): Promise<void> {
+  if (!handoff && now - lastBaselinePingAt < BASELINE_PING_INTERVAL_MS) {
+    return;
+  }
+  pingInFlight = true;
+  try {
+    if (!(await isOnline())) {
+      return;
+    }
+    if (!handoff) {
+      lastBaselinePingAt = now;
+    }
+    const ping = await quickPing(3);
+    if (!ping) {
+      return;
+    }
+    const baseline = getPingBaselineMs();
+    if (!handoff || baseline == null || ping.latencyMs <= baseline * HANDOFF_SPIKE_FACTOR) {
+      recordPingSample(ping.latencyMs);
+    } else if (ping.latencyMs > HANDOFF_SPIKE_MIN_MS) {
+      await onAsyncEvents?.([
+        makeEvent(
+          'handoff_latency',
+          'warning',
+          'Latency spike after tower handoff',
+          `Cell ID changed and ping measured ${ping.latencyMs} ms vs rolling baseline ${baseline} ms (> 2x and > ${HANDOFF_SPIKE_MIN_MS} ms).`,
+        ),
+      ]);
+    }
+  } catch {
+    // Latency is a side check; a failure must not affect scanning.
+  } finally {
+    pingInFlight = false;
+  }
+}
+
 export interface MonitorResult {
   events: DetectionEvent[];
   /** Extra ghost-score reasons contributed by these detections, keyed for the serving cell. */
@@ -186,45 +227,8 @@ export async function monitorServingCell(readings: CellReading[]): Promise<Monit
   const downgradeActive =
     (serving.radioType === 'GSM' || serving.radioType === 'WCDMA') && sawModernRadio;
 
-  // Latency checks (real Cloudflare ping). Never block the scan loop on failure.
-  if (!pingInFlight && hadService && (await isOnline())) {
-    if (handoff) {
-      pingInFlight = true;
-      try {
-        const ping = await quickPing(3);
-        if (ping) {
-          const baseline = getPingBaselineMs();
-          if (
-            baseline != null &&
-            ping.latencyMs > baseline * HANDOFF_SPIKE_FACTOR &&
-            ping.latencyMs > HANDOFF_SPIKE_MIN_MS
-          ) {
-            const ev = makeEvent(
-              'handoff_latency',
-              'warning',
-              'Latency spike after tower handoff',
-              `Cell ID changed and ping measured ${ping.latencyMs} ms vs rolling baseline ${baseline} ms (> 2x and > ${HANDOFF_SPIKE_MIN_MS} ms).`,
-            );
-            await onAsyncEvents?.([ev]);
-          } else if (baseline == null || ping.latencyMs <= baseline * HANDOFF_SPIKE_FACTOR) {
-            recordPingSample(ping.latencyMs);
-          }
-        }
-      } finally {
-        pingInFlight = false;
-      }
-    } else if (now - lastBaselinePingAt >= BASELINE_PING_INTERVAL_MS) {
-      lastBaselinePingAt = now;
-      pingInFlight = true;
-      try {
-        const ping = await quickPing(3);
-        if (ping) {
-          recordPingSample(ping.latencyMs);
-        }
-      } finally {
-        pingInFlight = false;
-      }
-    }
+  if (!pingInFlight && hadService) {
+    void checkLatency(handoff, now);
   }
 
   return { events, ghostReasons, serving, downgradeActive };
